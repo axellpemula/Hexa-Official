@@ -1,4 +1,4 @@
-name: Build modded Subway Surfers
+name: Build Hexa mod
 
 permissions:
   contents: write
@@ -8,87 +8,70 @@ on:
   pull_request:
 
 jobs:
-  inspect-base:
+  build-mod:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up JDK 11
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '11'
 
-      - name: Download base APK
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p base
-          gh release download base-apk --repo "${{ github.repository }}" --pattern '*.apk' --dir base
-          cp base/*.apk base.apk
-          ls -lh base.apk
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-29 build-tools;34.0.0 ndk;21.1.6693746'
 
-      - name: Decode and inspect base APK
+      - name: Install Gradle 7.2
         run: |
-          set -e
-          curl -fsSL https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar -o /tmp/apktool.jar
-          java -jar /tmp/apktool.jar d -f base.apk -o base-decoded
-          set +e
-          exec > >(tee base-inspection.txt) 2>&1
-          echo '=== Relevant APK entries ==='
-          unzip -Z1 base.apk | grep -E '^(classes[0-9]*\.dex|lib/|META-INF/|AndroidManifest.xml|assets/UnityServicesProjectConfiguration.json)' || true
-          echo '=== Decoded roots ==='
-          find base-decoded -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
-          echo '=== Relevant smali paths ==='
-          find base-decoded -type f \( -name '*ChiliMultidexSupportActivity*' -o -name '*SubwayApplication*' -o -name '*UnityPlayerActivity*' -o -name '*MultiDex*' \) | head -100
-          echo '=== Manifest summary ==='
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          android = '{http://schemas.android.com/apk/res/android}'
-          root = ET.parse('base-decoded/AndroidManifest.xml').getroot()
-          print('package:', root.attrib.get('package'))
-          app = root.find('application')
-          print('application:', app.attrib if app is not None else None)
-          for activity in root.findall('./application/activity'):
-              name = activity.attrib.get(android + 'name', '')
-              filters = activity.findall('intent-filter')
-              actions = [a.attrib.get(android + 'name', '') for f in filters for a in f.findall('action')]
-              categories = [c.attrib.get(android + 'name', '') for f in filters for c in f.findall('category')]
-              if 'android.intent.action.MAIN' in actions or 'ChiliMultidex' in name or 'Unity' in name:
-                  print('activity:', name, 'actions:', actions, 'categories:', categories)
-          PY
-          echo '=== Launcher smali ==='
-          find base-decoded -type f -name 'ChiliMultidexSupportActivity.smali' -exec sed -n '1,260p' {} \;
-          echo '=== Application smali ==='
-          find base-decoded -type f -name 'SubwayApplication.smali' -exec sed -n '1,260p' {} \;
+          curl -fsSL https://services.gradle.org/distributions/gradle-7.2-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-7.2/bin" >> "$GITHUB_PATH"
 
-      - name: Upload inspection report
+      - name: Build mod APK
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Upload mod build log
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: base-apk-inspection
-          path: base-inspection.txt
+          name: mod-build-log
+          path: build.log
+          if-no-files-found: warn
+
+      - name: Upload mod APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hexa-mod-standalone
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      # Temporary external storage lets the sandbox read the report through
-      # the GitHub API without downloading an Actions artifact blob.
-      - name: Save temporary inspection report
+      # Temporary external storage for reading build output through the API.
+      - name: Save temporary build report
+        if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'PY'
           import json
+          import os
           import subprocess
-          with open('base-inspection.txt', encoding='utf-8') as report:
-              body = report.read()
-          payload = {
-              'tag_name': 'actions-inspection',
-              'name': 'Temporary Actions inspection',
-              'draft': True,
-              'body': body,
-          }
-          subprocess.run(
-              ['gh', 'api', 'repos/${{ github.repository }}/releases', '--input', '-'],
-              input=json.dumps(payload), text=True, check=True,
-          )
+          repo = os.environ['GITHUB_REPOSITORY']
+          path = 'build.log'
+          body = open(path, encoding='utf-8', errors='replace').read() if os.path.exists(path) else 'No build log was produced.'
+          releases = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases?per_page=100'], text=True))
+          existing = next((r for r in releases if r.get('tag_name') == 'actions-build-report' and r.get('draft')), None)
+          payload = {'body': body}
+          if existing:
+              command = ['gh', 'api', '--method', 'PATCH', f"repos/{repo}/releases/{existing['id']}", '--input', '-']
+          else:
+              payload.update({'tag_name': 'actions-build-report', 'name': 'Temporary mod build report', 'draft': True})
+              command = ['gh', 'api', f'repos/{repo}/releases', '--input', '-']
+          subprocess.run(command, input=json.dumps(payload), text=True, check=True)
           PY
