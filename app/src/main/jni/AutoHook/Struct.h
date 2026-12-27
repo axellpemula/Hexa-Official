@@ -892,6 +892,14 @@ typedef struct Il2CppString {
     Il2CppObject object;
     int32_t length;                             ///< Length of string *excluding* the trailing null (which is included in 'chars').
     Il2CppChar chars[IL2CPP_ZERO_LEN_ARRAY];
+#ifdef __cplusplus
+    // Member functions do not change the managed string layout.  Their
+    // implementations use the IL2CPP string exports when available.
+    const char *CString();
+    const wchar_t *WCString();
+    static Il2CppString *Create(const char *s);
+    static Il2CppString *Create(const wchar_t *s, int len = -1);
+#endif
 } Il2CppString;
 
 #if IL2CPP_COMPILER_MSVC

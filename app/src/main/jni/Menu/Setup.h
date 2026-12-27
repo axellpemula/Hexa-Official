@@ -74,11 +74,6 @@ void startService(JNIEnv *env, jobject ctx){
     env->CallObjectMethod(ctx, startActivityMethodId, intent);
 }
 
-void *exit_thread(void *) {
-    sleep(5);
-    exit(0);
-}
-
 //Needed jclass parameter because this is a static java method
 void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
     //If overlay permission option is greyed out, make sure to add android.permission.SYSTEM_ALERT_WINDOW in manifest
@@ -89,13 +84,22 @@ void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
     if (sdkVer >= 23){ //Android 6.0
         jclass Settings = env->FindClass(OBFUSCATE("android/provider/Settings"));
         jmethodID canDraw =env->GetStaticMethodID(Settings, OBFUSCATE("canDrawOverlays"), OBFUSCATE("(Landroid/content/Context;)Z"));
-        if (!env->CallStaticBooleanMethod(Settings, canDraw, ctx)){
-            Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
+        jboolean canDrawOverlays = env->CallStaticBooleanMethod(Settings, canDraw, ctx);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            Toast(env,ctx,OBFUSCATE("Could not check overlay permission."),1);
+            return;
+        }
+        if (!canDrawOverlays){
             Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
             startActivityPermisson(env, ctx);
-
-            pthread_t ptid;
-            pthread_create(&ptid, NULL, exit_thread, NULL);
+            // Opening the system settings screen must never kill the game
+            // process.  The user can return to the game and start the menu
+            // again after granting permission.
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                Toast(env,ctx,OBFUSCATE("Could not open overlay permission settings."),1);
+            }
             return;
         }
     }
@@ -105,6 +109,12 @@ void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
 
     //StartMod Normal
     startService(env, ctx);
+    if (env->ExceptionCheck()) {
+        // A background-service restriction or a revoked permission must not
+        // become an uncaught Java exception in the game process.
+        env->ExceptionClear();
+        Toast(env,ctx,OBFUSCATE("Could not start the mod menu. Check overlay permission."),1);
+    }
 }
 
 // My Toast
@@ -199,8 +209,8 @@ void MyToast(JNIEnv *env, jobject context, const char *text, int length) {
     // Gradient 2 warna
     jintArray colorsArray = env->NewIntArray(2);
     jint colors[2] = {
-        0xFF1D1D1D,
-        0xFF000000
+        static_cast<jint>(0xFF1D1D1D),
+        static_cast<jint>(0xFF000000)
     };
     env->SetIntArrayRegion(colorsArray, 0, 2, colors);
     env->CallVoidMethod(gradientDrawable, setColorsMethod, colorsArray);

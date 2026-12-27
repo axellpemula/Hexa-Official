@@ -13,6 +13,9 @@ public class Preferences {
     private static Preferences prefsInstance;
     public static Context context;
     public static boolean loadPref, isExpanded;
+    // Native Changes uses this to distinguish saved-preference restoration from
+    // an explicit user action.  It is not part of the JNI method signature.
+    public static volatile boolean loading;
 
     private static final String LENGTH = "_length";
     private static final String DEFAULT_STRING_VALUE = "";
@@ -26,23 +29,31 @@ public class Preferences {
 
     public static void changeFeatureInt(String featureName, int featureNum, int value) {
         Preferences.with(context).writeInt(featureNum, value);
+        loading = false;
         Changes(context, featureNum, featureName, value, false, null);
     }
 
     public static void changeFeatureString(String featureName, int featureNum, String str) {
         Preferences.with(context).writeString(featureNum, str);
+        loading = false;
         Changes(context, featureNum, featureName, 0, false, str);
     }
 
     public static void changeFeatureBool(String featureName, int featureNum, boolean bool) {
         Preferences.with(context).writeBoolean(featureNum, bool);
+        loading = false;
         Changes(context, featureNum, featureName, 0, bool, null);
     }
 
     public static int loadPrefInt(String featureName, int featureNum) {
         if (loadPref) {
             int i = Preferences.with(context).readInt(featureNum);
-            Changes(context, featureNum, featureName, i, false, null);
+            loading = true;
+            try {
+                Changes(context, featureNum, featureName, i, false, null);
+            } finally {
+                loading = false;
+            }
             return i;
         }
         return 0;
@@ -60,14 +71,24 @@ public class Preferences {
             bDef = bool;
         }
 
-        Changes(context, featureNum, featureName, 0, bDef, null);
+        loading = true;
+        try {
+            Changes(context, featureNum, featureName, 0, bDef, null);
+        } finally {
+            loading = false;
+        }
         return bDef;
     }
 
     public static String loadPrefString(String featureName, int featureNum) {
         if (loadPref || featureNum <= 0) {
             String str = Preferences.with(context).readString(featureNum);
-            Changes(context, featureNum, featureName, 0, false, str);
+            loading = true;
+            try {
+                Changes(context, featureNum, featureName, 0, false, str);
+            } finally {
+                loading = false;
+            }
             return str;
         }
         return "";

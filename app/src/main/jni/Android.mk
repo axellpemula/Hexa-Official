@@ -39,6 +39,7 @@ LOCAL_C_INCLUDES += $(LOCAL_PATH)
 # -------------------------------------------------
 LOCAL_SRC_FILES := \
     Main.cpp \
+    Sybo.cpp \
     Substrate/hde64.c \
     Substrate/SubstrateDebug.cpp \
     Substrate/SubstrateHook.cpp \

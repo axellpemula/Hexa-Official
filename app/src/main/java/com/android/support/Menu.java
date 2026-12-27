@@ -19,6 +19,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.text.Html;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -122,6 +123,48 @@ public class Menu {
 
     //region Variable
     public static final String TAG = "Mod_Menu"; //Tag for logcat
+    private static volatile Menu activeMenu;
+
+    // Called by native code on either the UI thread or an attached game thread.
+    public static void Notify(final Context context, final String text) {
+        if (context == null) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(context, text == null ? "Hexa SYBO" : text,
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    public static boolean SetOpacity(float opacity) {
+        final Menu menu = activeMenu;
+        if (menu == null || menu.mRootContainer == null) return false;
+        final float alpha = Math.max(0f, Math.min(1f, opacity));
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                if (activeMenu == menu && menu.mRootContainer != null) {
+                    menu.mRootContainer.setAlpha(alpha);
+                }
+            }
+        });
+        return true;
+    }
+
+    // Restarts only the floating menu service; it does not claim to restart the
+    // game process.  Android can reject a background service start, which is
+    // returned to native code as a visible fallback.
+    public static boolean Restart(Context context) {
+        if (context == null) return false;
+        try {
+            Intent intent = new Intent(context, Launcher.class);
+            context.stopService(intent);
+            return context.startService(intent) != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
 
     int TEXT_COLOR = Color.parseColor("#FF42A5F5");
     int TEXT_COLOR_2 = Color.parseColor("#FFFFFFFF");
@@ -160,6 +203,10 @@ public class Menu {
     FrameLayout rootFrame;
     ScrollView scrollView;
     boolean stopChecking, overlayRequired;
+    private boolean windowAdded;
+    private boolean destroyed;
+    private final Handler menuHandler = new Handler(Looper.getMainLooper());
+    private Runnable menuLoader;
     Context getContext;
 	
     
@@ -367,8 +414,7 @@ public class Menu {
         hideBtn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View view) {
                 Toast.makeText(view.getContext(), "Menu killed", Toast.LENGTH_LONG).show();
-                rootFrame.removeView(mRootContainer);
-                mWindowManager.removeView(rootFrame);
+                removeWindow();
                 return false;
             }
         });
@@ -434,20 +480,27 @@ public class Menu {
         relativeLayout.addView(closeBtn);
         mExpanded.addView(relativeLayout);
 
+        activeMenu = this;
         Init(context, title, subTitle);
 
        // createWatermark(context);
     }
 
     public void ShowMenu() {
-        rootFrame.addView(mRootContainer);
+        if (destroyed) return;
+        if (mRootContainer.getParent() == null) {
+            rootFrame.addView(mRootContainer);
+        }
 
-        final Handler handler = new Handler();
-        handler.postDelayed(new Runnable() {
+        if (menuLoader != null) {
+            menuHandler.removeCallbacks(menuLoader);
+        }
+        menuLoader = new Runnable() {
             boolean viewLoaded = false;
 
             @Override
             public void run() {
+                if (destroyed) return;
                 //If the save preferences is enabled, it will check if game lib is loaded before starting menu
                 //Comment the if-else code out except startService if you want to run the app and test preferences
                 if (Preferences.loadPref && !IsGameLibLoaded() && !stopChecking) {
@@ -456,13 +509,15 @@ public class Menu {
                         Button(mods, -100, "Force load menu");
                         viewLoaded = true;
                     }
-                    handler.postDelayed(this, 600);
+                    menuHandler.postDelayed(this, 600);
                 } else {
                     mods.removeAllViews();
+                    mCollapse = null;
                     featureList(GetFeatureList(), mods);
                 }
             }
-        }, 500);
+        };
+        menuHandler.postDelayed(menuLoader, 500);
     }
 
     @SuppressLint("WrongConstant")
@@ -477,6 +532,7 @@ public class Menu {
 
         mWindowManager = (WindowManager) getContext.getSystemService(getContext.WINDOW_SERVICE);
         mWindowManager.addView(rootFrame, vmParams);
+        windowAdded = true;
 
         overlayRequired = true;
     }
@@ -501,6 +557,7 @@ public class Menu {
 
         mWindowManager = ((Activity) getContext).getWindowManager();
         mWindowManager.addView(rootFrame, vmParams);
+        windowAdded = true;
     }
 
     private View.OnTouchListener onTouchListener() {
@@ -569,8 +626,14 @@ public class Menu {
 
             linearLayout = llBak;
             if (feature.contains("CollapseAdd_")) {
-                //if (collapse != null)
-                linearLayout = mCollapse;
+                // CollapseAdd controls belong to the most recently declared
+                // Collapse section.  Keep old/hand-written feature lists safe
+                // even when they do not declare one.
+                if (mCollapse != null) {
+                    linearLayout = mCollapse;
+                } else {
+                    linearLayout = llBak;
+                }
                 feature = feature.replaceFirst("CollapseAdd_", "");
             }
             String[] str = feature.split("_");
@@ -585,37 +648,44 @@ public class Menu {
                 featNum = i - subFeat;
             }
             String[] strSplit = feature.split("_");
+            final String label = feature.substring(strSplit[0].length() + 1);
             switch (strSplit[0]) {
                 case "Toggle":
-                    linearLayout.addView(Switch(featNum, strSplit[1], switchedOn));
+                    linearLayout.addView(Switch(featNum, label, switchedOn));
                     break;
                 case "SeekBar":
-                    linearLayout.addView(SeekBar(featNum, strSplit[1], Integer.parseInt(strSplit[2]), Integer.parseInt(strSplit[3])));
+                    final int min = strSplit.length >= 4 ? Integer.parseInt(strSplit[2]) : 0;
+                    final int max = strSplit.length >= 4 ? Integer.parseInt(strSplit[3])
+                            : (strSplit.length == 3 ? Integer.parseInt(strSplit[2]) : 100);
+                    linearLayout.addView(SeekBar(featNum, strSplit[1], min, max));
                     break;
                 case "Button":
-                    Button(linearLayout, featNum, strSplit[1]);
+                    Button(linearLayout, featNum, label);
                     break;
                 case "ButtonOnOff":
-                    ButtonOnOff(linearLayout, featNum, strSplit[1], switchedOn);
+                    ButtonOnOff(linearLayout, featNum, label, switchedOn);
                     break;
                 case "Spinner":
+                    if (strSplit.length < 2) break;
                     TextView(linearLayout, strSplit[1]);
-                    Spinner(linearLayout, featNum, strSplit[1], strSplit[2]);
+                    // Spinner values are the third token; label also contains
+                    // the control name and must not be passed as the list.
+                    String spinnerValues = strSplit.length > 2 ? strSplit[2] : "";
+                    Spinner(linearLayout, featNum, strSplit[1], spinnerValues);
                     break;
                 case "InputText":
-                    InputText(linearLayout, featNum, strSplit[1]);
+                    InputText(linearLayout, featNum, label);
                     break;
                 case "InputValue":
-                    if (strSplit.length == 3)
-                        InputNum(linearLayout, featNum, strSplit[2], Integer.parseInt(strSplit[1]));
-                    if (strSplit.length == 2)
-                        InputNum(linearLayout, featNum, strSplit[1], 0);
+                    InputNum(linearLayout, featNum, label, 0);
                     break;
                 case "CheckBox":
-                    CheckBox(linearLayout, featNum, strSplit[1], switchedOn);
+                    CheckBox(linearLayout, featNum, label, switchedOn);
                     break;
                 case "RadioButton":
-                    RadioButton(linearLayout, featNum, strSplit[1], strSplit[2]);
+                    if (strSplit.length < 2) break;
+                    String radioValues = strSplit.length > 2 ? strSplit[2] : "";
+                    RadioButton(linearLayout, featNum, strSplit[1], radioValues);
                     break;
                 case "Collapse":
                     Collapse(linearLayout, strSplit[1], switchedOn);
@@ -630,8 +700,11 @@ public class Menu {
                     Category(linearLayout, strSplit[1]);
                     break;
                 case "RichTextView":
+                case "TextView":
                     subFeat++;
-                    TextView(linearLayout, strSplit[1]);
+                    // Keep the complete label; feature names may contain spaces
+                    // after the control prefix (unlike numeric control IDs).
+                    TextView(linearLayout, label);
                     break;
                 case "RichWebView":
                     subFeat++;
@@ -786,6 +859,25 @@ public class Menu {
 		button.setOnClickListener(new View.OnClickListener() {
 				public void onClick(final View v) {
 
+					if (featNum == 51) {
+						AlertDialog.Builder confirmation = new AlertDialog.Builder(getContext);
+						confirmation.setTitle("Reset SYBO save?");
+						confirmation.setMessage("This deletes the current profile data. This cannot be undone.");
+						confirmation.setNegativeButton("Cancel", null);
+						confirmation.setPositiveButton("Reset", new DialogInterface.OnClickListener() {
+							@Override
+							public void onClick(DialogInterface dialog, int which) {
+								Preferences.changeFeatureInt(featName, featNum, 0);
+							}
+						});
+						AlertDialog dialog = confirmation.create();
+						if (overlayRequired && dialog.getWindow() != null) {
+							dialog.getWindow().setType(Build.VERSION.SDK_INT >= 26 ? 2038 : 2002);
+						}
+						dialog.show();
+						return;
+					}
+
 					// ⭐⭐⭐ EFEK CAHAYA PUTIH YANG PASTI MUNCUL ⭐⭐⭐
 					// simpan warna asli
 					final int originalColor = Color.parseColor("#3A3A3C");
@@ -913,7 +1005,9 @@ public class Menu {
 
     private void Spinner(final LinearLayout parentLayout, final int featNum, final String featName, final String list) {
     final Context context = parentLayout.getContext();
-    final List<String> itemsList = new LinkedList<>(Arrays.asList(list.split(",")));
+    final List<String> itemsList = list == null || list.isEmpty()
+            ? new LinkedList<String>()
+            : new LinkedList<>(Arrays.asList(list.split(",")));
 
     LinearLayout mainLayout = new LinearLayout(context);
     mainLayout.setOrientation(LinearLayout.HORIZONTAL);
@@ -979,6 +1073,8 @@ public class Menu {
 
     final Runnable updateCenterText = new Runnable() {
         public void run() {
+            if (itemsList.isEmpty()) return;
+            currentIndex[0] = Math.max(0, Math.min(currentIndex[0], itemsList.size() - 1));
             centerButton.setText(itemsList.get(currentIndex[0]));
             Preferences.changeFeatureInt(featName, featNum, currentIndex[0]);
         }
@@ -1315,7 +1411,9 @@ public class Menu {
 
     private void RadioButton(LinearLayout linLayout, final int featNum, String featName, final String list) {
         //Credit: LoraZalora
-        final List<String> lists = new LinkedList<>(Arrays.asList(list.split(",")));
+        final List<String> lists = list == null || list.isEmpty()
+                ? new LinkedList<String>()
+                : new LinkedList<>(Arrays.asList(list.split(",")));
 
         final TextView textView = new TextView(getContext);
         textView.setText(featName + ":");
@@ -1345,9 +1443,10 @@ public class Menu {
         }
 
         int index = Preferences.loadPrefInt(featName, featNum);
-        if (index > 0) { //Preventing it to get an index less than 1. below 1 = null = crash
+        if (index > 0 && index <= lists.size()) {
             textView.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + lists.get(index - 1)));
-            ((RadioButton) radioGroup.getChildAt(index)).setChecked(true);
+            RadioButton selected = (RadioButton) radioGroup.getChildAt(index);
+            if (selected != null) selected.setChecked(true);
         }
         linLayout.addView(radioGroup);
     }
@@ -1520,9 +1619,24 @@ public class Menu {
         }
     }
 
-    public void onDestroy() {
-        if (rootFrame != null) {
-            mWindowManager.removeView(rootFrame);
+    private void removeWindow() {
+        if (!windowAdded || mWindowManager == null || rootFrame == null) return;
+        try {
+            mWindowManager.removeViewImmediate(rootFrame);
+        } catch (IllegalArgumentException ignored) {
+            // The window may already have been removed by Android.
+        } finally {
+            windowAdded = false;
         }
+    }
+
+    public void onDestroy() {
+        destroyed = true;
+        if (menuLoader != null) {
+            menuHandler.removeCallbacks(menuLoader);
+            menuLoader = null;
+        }
+        if (activeMenu == this) activeMenu = null;
+        removeWindow();
     }
 }
