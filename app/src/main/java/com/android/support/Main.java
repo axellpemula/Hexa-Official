@@ -20,6 +20,22 @@ public class Main {
 
     private static native void CheckOverlayPermission(Context context);
 
+    private static void checkOverlayPermissionSafely(Context context) {
+        try {
+            CheckOverlayPermission(context);
+        } catch (Exception error) {
+            // Native permission/start-service calls can throw Java exceptions.
+            // Catch them here so CrashHandler does not terminate the game.
+            android.util.Log.e("Mod_Menu", "Overlay permission flow failed", error);
+            try {
+                Toast.makeText(context, "Could not open the mod menu settings.",
+                        Toast.LENGTH_LONG).show();
+            } catch (Exception ignored) {
+                // The game must remain usable even if a Toast cannot be shown.
+            }
+        }
+    }
+
     public static void StartWithoutPermission(Context context) {
         CrashHandler.init(context, true);
         if (context instanceof Activity) {
@@ -29,13 +45,13 @@ public class Main {
             menu.ShowMenu();
         } else {
             //Anything else, ask for permission
-            CheckOverlayPermission(context);
+            checkOverlayPermissionSafely(context);
         }
     }
 
     public static void Start(Context context) {
         CrashHandler.init(context, false);
 
-        CheckOverlayPermission(context);
+        checkOverlayPermissionSafely(context);
     }
 }
