@@ -21,20 +21,37 @@ jobs:
           java-version: '11'
 
       - name: Set up Android SDK and NDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-29 build-tools;34.0.0 ndk;21.1.6693746'
+        run: |
+          set -e
+          set -o pipefail
+          {
+            echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+            echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+            SDK_ROOT="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-commandline-tools.zip"
+            unzip -q "$RUNNER_TEMP/android-commandline-tools.zip" -d "$RUNNER_TEMP"
+            mv "$RUNNER_TEMP/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-29" "build-tools;34.0.0" "ndk;21.1.6693746"
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          } 2>&1 | tee build.log
 
       - name: Install Gradle 7.2
         run: |
-          curl -fsSL https://services.gradle.org/distributions/gradle-7.2-bin.zip -o "$RUNNER_TEMP/gradle.zip"
-          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gradle-7.2/bin" >> "$GITHUB_PATH"
+          set -o pipefail
+          {
+            curl -fsSL https://services.gradle.org/distributions/gradle-7.2-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+            unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+            echo "$RUNNER_TEMP/gradle-7.2/bin" >> "$GITHUB_PATH"
+          } 2>&1 | tee -a build.log
 
       - name: Build mod APK
         run: |
           set -o pipefail
-          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee -a build.log
 
       - name: Upload mod build log
         if: always()
