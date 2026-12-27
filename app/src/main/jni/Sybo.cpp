@@ -250,10 +250,6 @@ std::atomic<bool> g_ready{false};
 std::atomic<bool> g_initializing{false};
 std::atomic<bool> g_updateHookReady{false};
 
-void SyboSetJavaVM(JavaVM *vm) {
-    g_javaVm = vm;
-}
-
 void CacheJavaClass(JNIEnv *env, const char *name, jclass &destination) {
     if (destination) return;
     jclass local = env->FindClass(name);
@@ -1428,6 +1424,10 @@ bool InstallUpdateHook() {
 }
 
 } // namespace
+
+void SyboSetJavaVM(JavaVM *vm) {
+    g_javaVm = vm;
+}
 
 jobjectArray SyboGetFeatureList(JNIEnv *env) {
     if (!env) return nullptr;
