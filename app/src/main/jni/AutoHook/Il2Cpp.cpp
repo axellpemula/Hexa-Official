@@ -1,336 +1,759 @@
 #include <android/log.h>
-#include <map>
-#include <jni.h>
 #include <unistd.h>
-#include "AutoHook/Il2cpp.h"
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdint>
+#include <cwchar>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "AutoHook/Il2Cpp.h"
 #include "xdl/xdl.h"
 
-#define g_LogTag "AnekoCheat"
-
-typedef unsigned short UTF16;
-typedef wchar_t UTF32;
-typedef char UTF8;
-
-
 namespace {
-	const void *(*il2cpp_assembly_get_image)(const void *assembly);
-	void *(*il2cpp_domain_get)();
-	void **(*il2cpp_domain_get_assemblies)(const void *domain, size_t *size);
-	const char *(*il2cpp_image_get_name)(void *image);
-    void *(*il2cpp_class_from_name)(const void *image, const char *namespaze, const char *name);
-    void *(*il2cpp_class_get_field_from_name)(void *klass, const char *name);
-    void *(*il2cpp_class_get_method_from_name)(void *klass, const char *name, int argsCount);
-    size_t (*il2cpp_field_get_offset)(void *field);
-    void (*il2cpp_field_static_get_value)(void *field, void *value);
-    void (*il2cpp_field_static_set_value)(void *field, void *value);
-    void *(*il2cpp_array_new)(void *elementTypeInfo, size_t length);
-    uint16_t *(*il2cpp_string_chars)(void *str);
-    Il2CppString *(*il2cpp_string_new)(const char *str);
-    Il2CppString *(*il2cpp_string_new_utf16)(const wchar_t *str, int32_t length);
-    char *(*il2cpp_type_get_name)(void *type);
-    void* (*il2cpp_method_get_param)(void *method, uint32_t index);
-    void* (*il2cpp_class_get_methods)(void *klass, void* *iter);
-    const char* (*il2cpp_method_get_name)(void *method);
-    void *(*il2cpp_object_new)(void *klass);
+
+const char *kLogTag = "HexaSybo";
+
+void *g_il2cppHandle = nullptr;
+bool g_attached = false;
+
+const Il2CppImage *(*il2cpp_assembly_get_image)(const Il2CppAssembly *) = nullptr;
+Il2CppDomain *(*il2cpp_domain_get)() = nullptr;
+const Il2CppAssembly **(*il2cpp_domain_get_assemblies)(const Il2CppDomain *, size_t *) = nullptr;
+const char *(*il2cpp_image_get_name)(const Il2CppImage *) = nullptr;
+Il2CppClass *(*il2cpp_class_from_name)(const Il2CppImage *, const char *, const char *) = nullptr;
+Il2CppClass *(*il2cpp_class_from_type)(const Il2CppType *) = nullptr;
+Il2CppClass *(*il2cpp_class_get_parent)(const Il2CppClass *) = nullptr;
+Il2CppClass *(*il2cpp_object_get_class)(Il2CppObject *) = nullptr;
+const char *(*il2cpp_class_get_name)(const Il2CppClass *) = nullptr;
+const char *(*il2cpp_class_get_namespace)(const Il2CppClass *) = nullptr;
+const Il2CppType *(*il2cpp_class_get_type)(Il2CppClass *) = nullptr;
+bool (*il2cpp_class_is_valuetype)(const Il2CppClass *) = nullptr;
+void *(*il2cpp_class_get_static_field_data)(const Il2CppClass *) = nullptr;
+FieldInfo *(*il2cpp_class_get_field_from_name)(Il2CppClass *, const char *) = nullptr;
+const MethodInfo *(*il2cpp_class_get_methods)(Il2CppClass *, void **iter) = nullptr;
+const char *(*il2cpp_method_get_name)(const MethodInfo *) = nullptr;
+uint32_t (*il2cpp_method_get_param_count)(const MethodInfo *) = nullptr;
+const ParameterInfo *(*il2cpp_method_get_param)(const MethodInfo *, uint32_t) = nullptr;
+const Il2CppType *(*il2cpp_method_get_return_type)(const MethodInfo *) = nullptr;
+const MethodInfo *(*il2cpp_method_make_generic)(const MethodInfo *, const Il2CppType *const *, int32_t) = nullptr;
+const MethodInfo *(*il2cpp_object_get_virtual_method)(Il2CppObject *, const MethodInfo *) = nullptr;
+size_t (*il2cpp_field_get_offset)(FieldInfo *) = nullptr;
+void (*il2cpp_field_get_value)(Il2CppObject *, FieldInfo *, void *) = nullptr;
+void (*il2cpp_field_set_value)(Il2CppObject *, FieldInfo *, const void *) = nullptr;
+void (*il2cpp_field_static_get_value)(FieldInfo *, void *) = nullptr;
+void (*il2cpp_field_static_set_value)(FieldInfo *, const void *) = nullptr;
+Il2CppArray *(*il2cpp_array_new)(Il2CppClass *, uint32_t) = nullptr;
+Il2CppObject *(*il2cpp_object_new)(const Il2CppClass *) = nullptr;
+void *(*il2cpp_object_unbox)(Il2CppObject *) = nullptr;
+Il2CppObject *(*il2cpp_runtime_invoke)(const MethodInfo *, void *, void **, Il2CppException **) = nullptr;
+Il2CppString *(*il2cpp_string_new)(const char *) = nullptr;
+Il2CppString *(*il2cpp_string_new_utf16)(const Il2CppChar *, int32_t) = nullptr;
+int32_t (*il2cpp_string_length)(Il2CppString *) = nullptr;
+Il2CppChar *(*il2cpp_string_chars)(Il2CppString *) = nullptr;
+Il2CppThread *(*il2cpp_thread_current)() = nullptr;
+Il2CppThread *(*il2cpp_thread_attach)(Il2CppDomain *) = nullptr;
+void (*il2cpp_format_exception)(const Il2CppException *, char *, int) = nullptr;
+
+std::mutex g_classCacheMutex;
+std::map<std::string, Il2CppClass *> g_classCache;
+
+void LogError(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    __android_log_vprint(ANDROID_LOG_ERROR, kLogTag, format, args);
+    va_end(args);
 }
 
-int is_surrogate(UTF16 uc) {
-    return (uc - 0xd800u) < 2048u;
+void LogInfo(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    __android_log_vprint(ANDROID_LOG_INFO, kLogTag, format, args);
+    va_end(args);
 }
 
-int is_high_surrogate(UTF16 uc) {
-    return (uc & 0xfffffc00) == 0xd800;
+std::string NormalizeTypeName(const char *name) {
+    if (!name) return std::string();
+    std::string result(name);
+    std::replace(result.begin(), result.end(), '+', '.');
+    return result;
 }
 
-int is_low_surrogate(UTF16 uc) {
-    return (uc & 0xfffffc00) == 0xdc00;
+std::string ShortTypeName(const std::string &name) {
+    const size_t dot = name.rfind('.');
+    return dot == std::string::npos ? name : name.substr(dot + 1);
 }
 
-UTF32 surrogate_to_utf32(UTF16 high, UTF16 low) {
-    return (high << 10) + low - 0x35fdc00;
+std::string TypeName(const Il2CppType *type) {
+    if (!type || !il2cpp_class_from_type || !il2cpp_class_get_name) return std::string();
+    Il2CppClass *klass = il2cpp_class_from_type(type);
+    if (!klass) return std::string();
+    const char *name = il2cpp_class_get_name(klass);
+    if (!name) return std::string();
+    const char *namespaze = il2cpp_class_get_namespace ? il2cpp_class_get_namespace(klass) : nullptr;
+    if (!namespaze || !*namespaze) return NormalizeTypeName(name);
+    return NormalizeTypeName(namespaze) + "." + NormalizeTypeName(name);
 }
 
-const char* utf16_to_utf8(const UTF16* source, size_t len) {
-    std::u16string s(source, source + len);
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert;
-    return convert.to_bytes(s).c_str();
+bool TypeMatches(const Il2CppType *type, const char *expected) {
+    if (!expected) return false;
+    const std::string actual = TypeName(type);
+    const std::string wanted = NormalizeTypeName(expected);
+    if (actual.empty() || wanted.empty()) return false;
+    if (actual == wanted) return true;
+    // A short expected name is useful for System types, but a fully qualified
+    // expected name must never be matched by a substring or a same-named type
+    // from another namespace.
+    return wanted.find('.') == std::string::npos && ShortTypeName(actual) == wanted;
 }
 
-const wchar_t* utf16_to_utf32(const UTF16* source, size_t len) {
-	auto output = new UTF32[len + 1];
+Il2CppClass *ParentClass(Il2CppClass *klass) {
+    if (!klass) return nullptr;
+    return il2cpp_class_get_parent ? il2cpp_class_get_parent(klass) : klass->parent;
+}
 
-    for (int i = 0; i < len; i++) {
-        const UTF16 uc = source[i];
-        if (!is_surrogate(uc)) {
-            output[i] = uc;
+uint32_t MethodParameterCount(const MethodInfo *method) {
+    if (!method) return 0;
+    return il2cpp_method_get_param_count ? il2cpp_method_get_param_count(method)
+                                         : method->parameters_count;
+}
+
+const Il2CppType *MethodReturnType(const MethodInfo *method) {
+    if (!method) return nullptr;
+    return il2cpp_method_get_return_type ? il2cpp_method_get_return_type(method)
+                                         : method->return_type;
+}
+
+const ParameterInfo *MethodParameter(const MethodInfo *method, uint32_t index) {
+    if (!method) return nullptr;
+    if (il2cpp_method_get_param) return il2cpp_method_get_param(method, index);
+    return index < MethodParameterCount(method) && method->parameters
+                   ? method->parameters + index : nullptr;
+}
+
+const MethodInfo *FindMethodOnClass(Il2CppClass *klass, const char *name, int argsCount,
+                                    const char *const *argTypes) {
+    if (!klass || !name || !il2cpp_class_get_methods || !il2cpp_method_get_name) return nullptr;
+    for (Il2CppClass *current = klass; current; current = ParentClass(current)) {
+        void *iter = nullptr;
+        while (const MethodInfo *method = il2cpp_class_get_methods(current, &iter)) {
+            const char *methodName = il2cpp_method_get_name(method);
+            if (!methodName || std::strcmp(methodName, name) != 0) continue;
+            const uint32_t count = MethodParameterCount(method);
+            if (argsCount >= 0 && count != static_cast<uint32_t>(argsCount)) continue;
+            if (argTypes) {
+                if (count != static_cast<uint32_t>(argsCount)) continue;
+                bool matches = true;
+                for (uint32_t i = 0; i < count; ++i) {
+                    const ParameterInfo *parameter = MethodParameter(method, i);
+                    if (!parameter || !TypeMatches(parameter->parameter_type, argTypes[i])) {
+                        matches = false;
+                        break;
+                    }
+                }
+                if (!matches) continue;
+            }
+            return method;
         }
-        else {
-            if (is_high_surrogate(uc) && is_low_surrogate(source[i]))
-                output[i] = surrogate_to_utf32(uc, source[i]);
-            else
-                output[i] = L'?';
+        const Il2CppClass *parent = ParentClass(current);
+        if (parent == current) break;
+    }
+    return nullptr;
+}
+
+const MethodInfo *FindMethod(const char *image, const char *namespaze, const char *clazz,
+                             const char *name, int argsCount, const char *const *argTypes) {
+    Il2CppClass *klass = static_cast<Il2CppClass *>(
+            Il2CppGetClassType(image, namespaze, clazz));
+    return FindMethodOnClass(klass, name, argsCount, argTypes);
+}
+
+FieldInfo *FindFieldOnClass(Il2CppClass *klass, const char *name) {
+    if (!klass || !name || !il2cpp_class_get_field_from_name) return nullptr;
+    for (Il2CppClass *current = klass; current; current = ParentClass(current)) {
+        if (FieldInfo *field = il2cpp_class_get_field_from_name(current, name)) return field;
+        const Il2CppClass *parent = ParentClass(current);
+        if (parent == current) break;
+    }
+    return nullptr;
+}
+
+FieldInfo *GetField(const char *image, const char *namespaze, const char *clazz, const char *name) {
+    Il2CppClass *klass = static_cast<Il2CppClass *>(
+            Il2CppGetClassType(image, namespaze, clazz));
+    return FindFieldOnClass(klass, name);
+}
+
+void EnsureThreadAttached() {
+    if (!il2cpp_thread_attach || !il2cpp_domain_get) return;
+    if (il2cpp_thread_current) {
+        if (il2cpp_thread_current()) return;
+    } else {
+        // Some IL2CPP builds do not export thread_current.  Attach once per
+        // native thread rather than repeatedly attaching on every invocation.
+        thread_local bool attempted = false;
+        if (attempted) return;
+        attempted = true;
+    }
+    Il2CppDomain *domain = il2cpp_domain_get();
+    if (domain) il2cpp_thread_attach(domain);
+}
+
+void LogManagedException(const Il2CppException *exception) {
+    if (!exception) return;
+    if (il2cpp_format_exception) {
+        char message[512] = {0};
+        il2cpp_format_exception(exception, message, static_cast<int>(sizeof(message)));
+        if (message[0]) {
+            LogError("IL2CPP managed exception: %s", message);
+            return;
         }
     }
+    LogError("IL2CPP managed exception was raised");
+}
 
-    output[len] = L'\0';
+void AppendUtf8(std::string &output, uint32_t codePoint) {
+    if (codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
+        codePoint = static_cast<uint32_t>('?');
+    }
+    if (codePoint <= 0x7F) {
+        output.push_back(static_cast<char>(codePoint));
+    } else if (codePoint <= 0x7FF) {
+        output.push_back(static_cast<char>(0xC0 | (codePoint >> 6)));
+        output.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+    } else if (codePoint <= 0xFFFF) {
+        output.push_back(static_cast<char>(0xE0 | (codePoint >> 12)));
+        output.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+        output.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+    } else {
+        output.push_back(static_cast<char>(0xF0 | (codePoint >> 18)));
+        output.push_back(static_cast<char>(0x80 | ((codePoint >> 12) & 0x3F)));
+        output.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+        output.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+    }
+}
+
+std::string Utf16ToUtf8(const Il2CppChar *source, size_t length) {
+    std::string output;
+    if (!source) return output;
+    output.reserve(length);
+    for (size_t i = 0; i < length; ++i) {
+        uint32_t codePoint = source[i];
+        if (codePoint >= 0xD800 && codePoint <= 0xDBFF && i + 1 < length &&
+            source[i + 1] >= 0xDC00 && source[i + 1] <= 0xDFFF) {
+            codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (source[++i] - 0xDC00);
+        } else if (codePoint >= 0xD800 && codePoint <= 0xDFFF) {
+            codePoint = static_cast<uint32_t>('?');
+        }
+        AppendUtf8(output, codePoint);
+    }
     return output;
 }
-// =========================================================================== //
-const char* Il2CppString::CString() {
-    return utf16_to_utf8(&this->start_char, this->length);
+
+std::wstring Utf16ToWide(const Il2CppChar *source, size_t length) {
+    std::wstring output;
+    if (!source) return output;
+    for (size_t i = 0; i < length; ++i) {
+        uint32_t codePoint = source[i];
+        if (codePoint >= 0xD800 && codePoint <= 0xDBFF && i + 1 < length &&
+            source[i + 1] >= 0xDC00 && source[i + 1] <= 0xDFFF) {
+            codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (source[++i] - 0xDC00);
+        } else if (codePoint >= 0xD800 && codePoint <= 0xDFFF) {
+            codePoint = static_cast<uint32_t>('?');
+        }
+        if (sizeof(wchar_t) == 2 && codePoint > 0xFFFF) {
+            codePoint -= 0x10000;
+            output.push_back(static_cast<wchar_t>(0xD800 + (codePoint >> 10)));
+            output.push_back(static_cast<wchar_t>(0xDC00 + (codePoint & 0x3FF)));
+        } else {
+            output.push_back(static_cast<wchar_t>(codePoint));
+        }
+    }
+    return output;
 }
 
-const wchar_t* Il2CppString::WCString() {
-    return utf16_to_utf32(&this->start_char, this->length);
+std::vector<Il2CppChar> WideToUtf16(const wchar_t *source, size_t length) {
+    std::vector<Il2CppChar> output;
+    if (!source) return output;
+    output.reserve(length);
+    for (size_t i = 0; i < length; ++i) {
+        uint32_t codePoint = static_cast<uint32_t>(source[i]);
+        if (sizeof(wchar_t) == 2) {
+            output.push_back(static_cast<Il2CppChar>(codePoint & 0xFFFF));
+            continue;
+        }
+        if (codePoint > 0xFFFF) {
+            if (codePoint > 0x10FFFF) codePoint = static_cast<uint32_t>('?');
+            codePoint -= 0x10000;
+            output.push_back(static_cast<Il2CppChar>(0xD800 + (codePoint >> 10)));
+            output.push_back(static_cast<Il2CppChar>(0xDC00 + (codePoint & 0x3FF)));
+        } else {
+            output.push_back(static_cast<Il2CppChar>(codePoint));
+        }
+    }
+    return output;
+}
+
+void *InvokeGenericInternal(const char *image, const char *namespaze, const char *clazz,
+                            const char *name, int argsCount, void *instance,
+                            const char *typeImage, const char *typeNamespaze,
+                            const char *typeClazz, void **params, bool *success) {
+    if (success) *success = false;
+    if (!il2cpp_method_make_generic || !il2cpp_class_get_type || !il2cpp_runtime_invoke) {
+        LogError("IL2CPP generic invocation exports are unavailable");
+        return nullptr;
+    }
+    // WithParams does not carry a separate count in its public API.  Look up
+    // the generic definition by name when arguments are present, then use its
+    // metadata count; never invoke a one-argument generic method with a null
+    // parameter array merely because the wrapper defaulted argsCount to zero.
+    const int lookupCount = (argsCount == 0 && params) ? -1 : argsCount;
+    const MethodInfo *definition = FindMethod(image, namespaze, clazz, name, lookupCount, nullptr);
+    if (definition && params && argsCount == 0) {
+        argsCount = il2cpp_method_get_param_count
+                            ? il2cpp_method_get_param_count(definition)
+                            : definition->parameters_count;
+    }
+    Il2CppClass *typeClass = static_cast<Il2CppClass *>(
+            Il2CppGetClassType(typeImage, typeNamespaze, typeClazz));
+    if (!definition || !typeClass) return nullptr;
+    const Il2CppType *type = il2cpp_class_get_type(typeClass);
+    if (!type) return nullptr;
+    const Il2CppType *arguments[] = {type};
+    const MethodInfo *generic = il2cpp_method_make_generic(definition, arguments, 1);
+    if (!generic) {
+        LogError("Could not instantiate %s<%s>", name, typeClazz);
+        return nullptr;
+    }
+    return Il2CppInvoke(generic, instance, params, success);
+}
+
+} // namespace
+
+const char *Il2CppString::CString() {
+    thread_local std::string value;
+    if (!this) return "";
+    const int32_t length = il2cpp_string_length ? il2cpp_string_length(this) : this->length;
+    const Il2CppChar *chars = il2cpp_string_chars ? il2cpp_string_chars(this) : this->chars;
+    value = Utf16ToUtf8(chars, length > 0 ? static_cast<size_t>(length) : 0);
+    return value.c_str();
+}
+
+const wchar_t *Il2CppString::WCString() {
+    thread_local std::wstring value;
+    if (!this) return L"";
+    const int32_t length = il2cpp_string_length ? il2cpp_string_length(this) : this->length;
+    const Il2CppChar *chars = il2cpp_string_chars ? il2cpp_string_chars(this) : this->chars;
+    value = Utf16ToWide(chars, length > 0 ? static_cast<size_t>(length) : 0);
+    return value.c_str();
 }
 
 Il2CppString *Il2CppString::Create(const char *s) {
-    return il2cpp_string_new(s);
+    return s && il2cpp_string_new ? il2cpp_string_new(s) : nullptr;
 }
 
 Il2CppString *Il2CppString::Create(const wchar_t *s, int len) {
-    return il2cpp_string_new_utf16(s, len);
+    if (!s || !il2cpp_string_new_utf16) return nullptr;
+    const size_t length = len < 0 ? std::wcslen(s) : static_cast<size_t>(len);
+    std::vector<Il2CppChar> value = WideToUtf16(s, length);
+    return il2cpp_string_new_utf16(value.data(), static_cast<int32_t>(value.size()));
 }
 
 void *Il2CppGetImageByName(const char *image) {
-	size_t size;
-	void **assemblies = il2cpp_domain_get_assemblies(il2cpp_domain_get(), &size);
-	for(int i = 0; i < size; ++i) {
-		void *img = (void *)il2cpp_assembly_get_image(assemblies[i]);
-		const char *img_name = il2cpp_image_get_name(img);
-		if (strcmp(img_name, image) == 0) {
-			return img;
-		}
-	}
-	return 0;
+    if (!image || !il2cpp_domain_get || !il2cpp_domain_get_assemblies ||
+        !il2cpp_assembly_get_image || !il2cpp_image_get_name) return nullptr;
+    Il2CppDomain *domain = il2cpp_domain_get();
+    if (!domain) return nullptr;
+    size_t size = 0;
+    // This export returns a pointer array and writes its element count to
+    // size; it is not an Il2CppArray.
+    const Il2CppAssembly **assemblies = il2cpp_domain_get_assemblies(domain, &size);
+    if (!assemblies) return nullptr;
+    for (size_t i = 0; i < size; ++i) {
+        const Il2CppImage *img = il2cpp_assembly_get_image(assemblies[i]);
+        const char *imgName = img ? il2cpp_image_get_name(img) : nullptr;
+        if (imgName && std::strcmp(imgName, image) == 0) return const_cast<Il2CppImage *>(img);
+    }
+    return nullptr;
 }
 
 void *Il2CppGetClassType(const char *image, const char *namespaze, const char *clazz) {
-	static std::map<std::string, void *> cache;
-	std::string s = image;
-	s += namespaze;
-	s += clazz;
-	if (cache.count(s) > 0)
-		return cache[s];
-	void *img = Il2CppGetImageByName(image);
-	if (!img) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-		return 0;
-	}
-	void *klass = il2cpp_class_from_name(img, namespaze, clazz);
-	if (!klass) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find class %s!", clazz);
-		return 0;
-	}
-	cache[s] = klass;
-	return klass;
+    if (!image || !clazz || !il2cpp_class_from_name) return nullptr;
+    const std::string key = std::string(image) + "|" + (namespaze ? namespaze : "") + "|" + clazz;
+    {
+        std::lock_guard<std::mutex> lock(g_classCacheMutex);
+        auto found = g_classCache.find(key);
+        if (found != g_classCache.end()) return found->second;
+    }
+    void *img = Il2CppGetImageByName(image);
+    if (!img) {
+        LogError("Can't find image %s", image);
+        return nullptr;
+    }
+    Il2CppClass *klass = il2cpp_class_from_name(static_cast<const Il2CppImage *>(img),
+                                                namespaze ? namespaze : "", clazz);
+    if (!klass) {
+        LogError("Can't find class %s in %s", clazz, image);
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(g_classCacheMutex);
+    g_classCache[key] = klass;
+    return klass;
 }
 
 void *Il2CppCreateClassInstance(const char *image, const char *namespaze, const char *clazz) {
-	void *img = Il2CppGetImageByName(image);
-	if (!img) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-		return 0;
-	}
-	void *klass = Il2CppGetClassType(image, namespaze, clazz);
-	if (!klass) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find class %s!", clazz);
-		return 0;
-	}
-	void *obj = il2cpp_object_new(klass);
-	if (!obj) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't create object %s!", clazz);
-		return 0;
-	}
-	return obj;
+    if (!il2cpp_object_new) return nullptr;
+    Il2CppClass *klass = static_cast<Il2CppClass *>(
+            Il2CppGetClassType(image, namespaze, clazz));
+    return klass ? il2cpp_object_new(klass) : nullptr;
 }
 
-void* Il2CppCreateArray(const char *image, const char *namespaze, const char *clazz, size_t length) {
-	void *img = Il2CppGetImageByName(image);
-	if (!img) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-		return 0;
-	}
-	void *klass = Il2CppGetClassType(image, namespaze, clazz);
-	if (!klass) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find class %s!", clazz);
-		return 0;
-	}
-	return il2cpp_array_new(klass, length);
+void *Il2CppCreateArray(const char *image, const char *namespaze, const char *clazz, size_t length) {
+    if (!il2cpp_array_new || length > UINT32_MAX) return nullptr;
+    Il2CppClass *klass = static_cast<Il2CppClass *>(
+            Il2CppGetClassType(image, namespaze, clazz));
+    return klass ? il2cpp_array_new(klass, static_cast<uint32_t>(length)) : nullptr;
 }
 
-void Il2CppGetStaticFieldValue(const char *image, const char *namespaze, const char *clazz, const char *name, void *output) {
-	void *img = Il2CppGetImageByName(image);
-	if (!img) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-		return;
-	}
-	void *klass = Il2CppGetClassType(image, namespaze, clazz);
-	if (!klass) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find field %s!",name);
-		return;
-	}
-    void *field = il2cpp_class_get_field_from_name(klass, name);
-	if (!field) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find field %s in class %s!", name, clazz);
-		return;
-	}
-	il2cpp_field_static_get_value(field, output);
+void *Il2CppGetObjectClass(void *object) {
+    if (!object || !il2cpp_object_get_class) return nullptr;
+    return il2cpp_object_get_class(static_cast<Il2CppObject *>(object));
 }
 
-void Il2CppSetStaticFieldValue(const char *image, const char *namespaze, const char *clazz, const char *name, void* value) {
-	void *img = Il2CppGetImageByName(image);
-	if (!img) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-		return;
-	}
-	void *klass = Il2CppGetClassType(image, namespaze, clazz);
-	if (!klass) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find field %s!", name);
-		return;
-	}
-	void *field = il2cpp_class_get_field_from_name(klass, name);
-	if (!field) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find field %s in class %s!", name, clazz);
-		return;
-	}
-	il2cpp_field_static_set_value(field, value);
+const char *Il2CppGetObjectClassName(void *object) {
+    Il2CppClass *klass = static_cast<Il2CppClass *>(Il2CppGetObjectClass(object));
+    if (!klass || !il2cpp_class_get_name) return nullptr;
+    return il2cpp_class_get_name(klass);
 }
 
-void *Il2CppGetMethodOffset(const char *image, const char *namespaze, const char *clazz, const char *name, int argsCount) {
-	void *img = Il2CppGetImageByName(image);
-	if (!img) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-		return 0;
-	}
-	void *klass = Il2CppGetClassType(image, namespaze, clazz);
-	if (!klass) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find method %s!", name);
-		return 0;
-	}
-	void **method = (void**)il2cpp_class_get_method_from_name(klass, name, argsCount);
-	if (!method) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find method %s in class %s!", name, clazz);
-		return 0;
-	}
-	__android_log_print(ANDROID_LOG_DEBUG, g_LogTag, "%s - [%s] %s::%s: %p", image, namespaze, clazz, name, *method);
-	return *method;
-}
-
-void *Il2CppGetMethodOffset(const char *image, const char *namespaze, const char *clazz, const char *name, char** args, int argsCount) {
-	void *img = Il2CppGetImageByName(image);
-	if (!img) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-		return 0;
-	}
-	void *klass = Il2CppGetClassType(image, namespaze, clazz);
-	if (!klass) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find class %s for method %s!", clazz, name);
-		return 0;
-	}
-	void *iter = 0;
-	int score = 0;
-	void **method = (void**) il2cpp_class_get_methods(klass, &iter);
-	
-	while(method) {
-		const char *fname = il2cpp_method_get_name(method);
-		if (strcmp(fname, name) == 0) {
-			for (int i = 0; i < argsCount; i++) {
-				void *arg = il2cpp_method_get_param(method, i);
-				if (arg) {
-					const char *tname = il2cpp_type_get_name(arg);
-					if (strcmp(tname, args[i]) == 0) {
-						score++;
-					} else {
-						__android_log_print(ANDROID_LOG_INFO, g_LogTag, "Argument at index %d didn't matched requested argument!\n\tRequested: %s\n\tActual: %s\nnSkipping function...", i, args[i], tname);
-						score = 0;
-						goto skip;
-					}
-				}
-			}
-		}
-		skip:
-		if (score == argsCount) {
-			__android_log_print(ANDROID_LOG_DEBUG, g_LogTag, "%s - [%s] %s::%s: %p", image, namespaze, clazz, name, *method);
-			return *method;
-		}
-		method = (void **) il2cpp_class_get_methods(klass, &iter);
-	}
-	__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Cannot find function %s in class %s!", name, clazz);
-	return 0;
-}
-
-size_t Il2CppGetFieldOffset(const char *image, const char *namespaze, const char *clazz, const char *name) {
-	void *img = Il2CppGetImageByName(image);
-	if (!img) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-		return -1;
-	}
-	void *klass = Il2CppGetClassType(image, namespaze, clazz);
-	if (!klass) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find field %s!", name);
-		return -1;
-	}
-	void *field = il2cpp_class_get_field_from_name(klass, name);
-	if (!field) {
-		__android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find field %s in class %s!", clazz, name);
-		return -1;
-	}
-	auto result = il2cpp_field_get_offset(field);
-	__android_log_print(ANDROID_LOG_DEBUG, g_LogTag, "%s - [%s] %s::%s: %p", image, namespaze, clazz, name, (void *) result);
-	return result;
-}
-
-size_t Il2CppGetStaticFieldOffset(const char *image, const char *namespaze, const char *clazz, const char *name){
-    void *img = Il2CppGetImageByName(image);
-    if(!img) {
-        __android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find image %s!", image);
-        return -1;
+void *Il2CppInvokeObjectMethod(void *object, const char *name, int argsCount,
+                               void **params, bool *success,
+                               const char *const *argTypes) {
+    if (success) *success = false;
+    Il2CppClass *objectClass = static_cast<Il2CppClass *>(Il2CppGetObjectClass(object));
+    if (!objectClass || !name) return nullptr;
+    const MethodInfo *method = FindMethodOnClass(objectClass, name, argsCount, argTypes);
+    if (!method) {
+        LogError("Can't find runtime method %s (%d arguments)", name, argsCount);
+        return nullptr;
     }
-    void *klass = Il2CppGetClassType(image, namespaze, clazz);
-    if(!klass) {
-        __android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find field %s!", name);
-        return -1;
-    }
+    return Il2CppInvoke(method, object, params, success);
+}
 
-    FieldInfo *field = (FieldInfo*)il2cpp_class_get_field_from_name(klass, name);
-    if(!field) {
-        __android_log_print(ANDROID_LOG_ERROR, g_LogTag, "Can't find field %s in class %s!", clazz, name);
-        return -1;
+bool Il2CppIsReady() {
+    return g_attached && il2cpp_domain_get && il2cpp_domain_get_assemblies &&
+           il2cpp_class_from_name && il2cpp_class_get_methods &&
+           il2cpp_method_get_name && il2cpp_runtime_invoke;
+}
+
+bool Il2CppGetInstanceField(const char *image, const char *namespaze, const char *clazz,
+                            const char *name, void *instance, void *output) {
+    if (!instance || !output || !il2cpp_field_get_value) return false;
+    FieldInfo *field = GetField(image, namespaze, clazz, name);
+    if (!field) {
+        LogError("Can't find field %s in %s", name, clazz);
+        return false;
     }
-    return (unsigned long)((uint64_t)field->parent->static_fields + field->offset);
+    il2cpp_field_get_value(static_cast<Il2CppObject *>(instance), field, output);
+    return true;
+}
+
+bool Il2CppSetInstanceField(const char *image, const char *namespaze, const char *clazz,
+                            const char *name, void *instance, const void *value) {
+    if (!instance || !value || !il2cpp_field_set_value) return false;
+    FieldInfo *field = GetField(image, namespaze, clazz, name);
+    if (!field) {
+        LogError("Can't find field %s in %s", name, clazz);
+        return false;
+    }
+    il2cpp_field_set_value(static_cast<Il2CppObject *>(instance), field, value);
+    return true;
+}
+
+bool Il2CppGetStaticFieldValue(const char *image, const char *namespaze, const char *clazz,
+                               const char *name, void *output) {
+    if (!output || !il2cpp_field_static_get_value) return false;
+    FieldInfo *field = GetField(image, namespaze, clazz, name);
+    if (!field) {
+        LogError("Can't find field %s in %s", name, clazz);
+        return false;
+    }
+    il2cpp_field_static_get_value(field, output);
+    return true;
+}
+
+bool Il2CppSetStaticFieldValue(const char *image, const char *namespaze, const char *clazz,
+                               const char *name, const void *value) {
+    if (!value || !il2cpp_field_static_set_value) return false;
+    FieldInfo *field = GetField(image, namespaze, clazz, name);
+    if (!field) {
+        LogError("Can't find field %s in %s", name, clazz);
+        return false;
+    }
+    il2cpp_field_static_set_value(field, value);
+    return true;
+}
+
+size_t Il2CppGetFieldOffset(const char *image, const char *namespaze, const char *clazz,
+                            const char *name) {
+    if (!il2cpp_field_get_offset) return static_cast<size_t>(-1);
+    FieldInfo *field = GetField(image, namespaze, clazz, name);
+    return field ? il2cpp_field_get_offset(field) : static_cast<size_t>(-1);
+}
+
+size_t Il2CppGetStaticFieldOffset(const char *image, const char *namespaze, const char *clazz,
+                                  const char *name) {
+    if (!il2cpp_class_get_static_field_data) return static_cast<size_t>(-1);
+    Il2CppClass *klass = static_cast<Il2CppClass *>(
+            Il2CppGetClassType(image, namespaze, clazz));
+    FieldInfo *field = FindFieldOnClass(klass, name);
+    void *data = klass ? il2cpp_class_get_static_field_data(klass) : nullptr;
+    if (!field || !data) return static_cast<size_t>(-1);
+    return reinterpret_cast<uintptr_t>(data) + field->offset;
+}
+
+void *Il2CppGetMethodInfo(const char *image, const char *namespaze, const char *clazz,
+                          const char *name, int argsCount, const char *const *argTypes) {
+    const MethodInfo *method = FindMethod(image, namespaze, clazz, name, argsCount, argTypes);
+    if (!method) LogError("Can't find method %s in %s::%s", name, clazz, image);
+    return const_cast<MethodInfo *>(method);
+}
+
+void *Il2CppGetMethodOffset(const char *image, const char *namespaze, const char *clazz,
+                            const char *name, int argsCount) {
+    const MethodInfo *method = static_cast<const MethodInfo *>(
+            Il2CppGetMethodInfo(image, namespaze, clazz, name, argsCount, nullptr));
+    return method && method->methodPointer ? reinterpret_cast<void *>(method->methodPointer) : nullptr;
+}
+
+void *Il2CppGetMethodOffset(const char *image, const char *namespaze, const char *clazz,
+                            const char *name, char **args, int argsCount) {
+    const MethodInfo *method = FindMethod(image, namespaze, clazz, name, argsCount,
+                                          reinterpret_cast<const char *const *>(args));
+    return method && method->methodPointer ? reinterpret_cast<void *>(method->methodPointer) : nullptr;
+}
+
+void *Il2CppGetMethodOffsetTyped(const char *image, const char *namespaze, const char *clazz,
+                                 const char *name, const char *const *argTypes, int argsCount) {
+    const MethodInfo *method = static_cast<const MethodInfo *>(
+            Il2CppGetMethodInfo(image, namespaze, clazz, name, argsCount, argTypes));
+    return method && method->methodPointer ? reinterpret_cast<void *>(method->methodPointer) : nullptr;
+}
+
+void *Il2CppInvoke(const void *method, void *instance, void **params, bool *success) {
+    if (success) *success = false;
+    if (!method || !il2cpp_runtime_invoke) return nullptr;
+    EnsureThreadAttached();
+    const MethodInfo *methodInfo = static_cast<const MethodInfo *>(method);
+    Il2CppException *exception = nullptr;
+    Il2CppObject *raw = il2cpp_runtime_invoke(methodInfo, instance, params, &exception);
+    if (exception) {
+        LogManagedException(exception);
+        return nullptr;
+    }
+    if (success) *success = true;
+
+    // runtime_invoke boxes value-type returns.  Never return the boxed pointer
+    // to callers: on a target without the required exports that would make a
+    // bool/int/float/Vector3 read appear to succeed with invalid data.
+    const Il2CppType *returnType = MethodReturnType(methodInfo);
+    if (returnType) {
+        const Il2CppTypeEnum kind = returnType->type;
+        const bool valueType =
+                kind == Il2CppTypeEnum::IL2CPP_TYPE_BOOLEAN || kind == Il2CppTypeEnum::IL2CPP_TYPE_CHAR ||
+                kind == Il2CppTypeEnum::IL2CPP_TYPE_I1 || kind == Il2CppTypeEnum::IL2CPP_TYPE_U1 ||
+                kind == Il2CppTypeEnum::IL2CPP_TYPE_I2 || kind == Il2CppTypeEnum::IL2CPP_TYPE_U2 ||
+                kind == Il2CppTypeEnum::IL2CPP_TYPE_I4 || kind == Il2CppTypeEnum::IL2CPP_TYPE_U4 ||
+                kind == Il2CppTypeEnum::IL2CPP_TYPE_I8 || kind == Il2CppTypeEnum::IL2CPP_TYPE_U8 ||
+                kind == Il2CppTypeEnum::IL2CPP_TYPE_R4 || kind == Il2CppTypeEnum::IL2CPP_TYPE_R8 ||
+                kind == Il2CppTypeEnum::IL2CPP_TYPE_VALUETYPE || kind == Il2CppTypeEnum::IL2CPP_TYPE_ENUM ||
+                kind == Il2CppTypeEnum::IL2CPP_TYPE_I || kind == Il2CppTypeEnum::IL2CPP_TYPE_U;
+        if (valueType) {
+            if (!raw) {
+                LogError("IL2CPP returned no value for a value-type method");
+                if (success) *success = false;
+                return nullptr;
+            }
+            if (!il2cpp_class_from_type || !il2cpp_class_is_valuetype || !il2cpp_object_unbox) {
+                LogError("IL2CPP value-type unboxing exports are unavailable");
+                if (success) *success = false;
+                return nullptr;
+            }
+            Il2CppClass *returnClass = il2cpp_class_from_type(returnType);
+            if (!returnClass || !il2cpp_class_is_valuetype(returnClass)) {
+                LogError("IL2CPP could not identify the value-type return");
+                if (success) *success = false;
+                return nullptr;
+            }
+            void *unboxed = il2cpp_object_unbox(raw);
+            if (!unboxed) {
+                if (success) *success = false;
+                return nullptr;
+            }
+            return unboxed;
+        }
+    }
+    return raw;
+}
+
+void *Il2CppInvokeInterface(const char *image, const char *namespaze, const char *clazz,
+                            const char *name, void *instance, void **params, bool *success) {
+    if (success) *success = false;
+    if (!instance) return nullptr;
+    const MethodInfo *interfaceMethod = static_cast<const MethodInfo *>(
+            Il2CppGetMethodInfo(image, namespaze, clazz, name, -1, nullptr));
+    if (!interfaceMethod) return nullptr;
+    if (!il2cpp_object_get_virtual_method) {
+        LogError("IL2CPP virtual-method export is unavailable; interface call was not attempted");
+        return nullptr;
+    }
+    const MethodInfo *selected = il2cpp_object_get_virtual_method(
+            static_cast<Il2CppObject *>(instance), interfaceMethod);
+    if (!selected) {
+        LogError("IL2CPP could not resolve the runtime interface method %s", name);
+        return nullptr;
+    }
+    return Il2CppInvoke(selected, instance, params, success);
+}
+
+void *Il2CppInvokeGeneric(const char *image, const char *namespaze, const char *clazz,
+                          const char *name, void *instance,
+                          const char *typeImage, const char *typeNamespaze, const char *typeClazz,
+                          bool *success) {
+    return InvokeGenericInternal(image, namespaze, clazz, name, 0, instance, typeImage,
+                                 typeNamespaze, typeClazz, nullptr, success);
+}
+
+void *Il2CppInvokeGenericWithParams(const char *image, const char *namespaze, const char *clazz,
+                                    const char *name, void *instance,
+                                    const char *typeImage, const char *typeNamespaze,
+                                    const char *typeClazz, void **params, bool *success) {
+    return InvokeGenericInternal(image, namespaze, clazz, name, 0, instance, typeImage,
+                                 typeNamespaze, typeClazz, params, success);
+}
+
+void *Il2CppInvokeGenericOut(const char *image, const char *namespaze, const char *clazz,
+                             const char *name, void *instance,
+                             const char *typeImage, const char *typeNamespaze,
+                             const char *typeClazz, void **output, bool *success) {
+    if (output) *output = nullptr;
+    bool invocationSucceeded = false;
+    void *storage = nullptr;
+    void *params[] = {&storage};
+    void *result = InvokeGenericInternal(image, namespaze, clazz, name, 1, instance, typeImage,
+                                         typeNamespaze, typeClazz, params,
+                                         success ? success : &invocationSucceeded);
+    if (output && (success ? *success : invocationSucceeded)) *output = storage;
+    return result;
 }
 
 bool Il2CppIsAssembliesLoaded() {
-	size_t size;
-	void **assemblies = il2cpp_domain_get_assemblies(il2cpp_domain_get(), &size);
-	return size != 0 && assemblies != 0;
+    if (!il2cpp_domain_get || !il2cpp_domain_get_assemblies) return false;
+    Il2CppDomain *domain = il2cpp_domain_get();
+    if (!domain) return false;
+    size_t size = 0;
+    const Il2CppAssembly **assemblies = il2cpp_domain_get_assemblies(domain, &size);
+    return size != 0 && assemblies != nullptr;
 }
 
 void Il2CppAttach(const char *name) {
-	void *handle = xdl_open(name, 0);
-	while (!handle) {
-		handle = xdl_open(name, 0);
-		sleep(1);
-	}
-	il2cpp_assembly_get_image = (const void *(*)(const void *)) xdl_sym(handle, "il2cpp_assembly_get_image",0);
-    il2cpp_domain_get = (void *(*)()) xdl_sym(handle, "il2cpp_domain_get",0);
-    il2cpp_domain_get_assemblies = (void **(*)(const void* , size_t*)) xdl_sym(handle, "il2cpp_domain_get_assemblies",0);
-    il2cpp_image_get_name = (const char *(*)(void *)) xdl_sym(handle, "il2cpp_image_get_name",0);
-    il2cpp_class_from_name = (void* (*)(const void*, const char*, const char *)) xdl_sym(handle, "il2cpp_class_from_name",0);
-    il2cpp_class_get_field_from_name = (void* (*)(void*, const char *)) xdl_sym(handle, "il2cpp_class_get_field_from_name",0);
-    il2cpp_class_get_method_from_name = (void* (*)(void *, const char*, int)) xdl_sym(handle, "il2cpp_class_get_method_from_name",0);
-    il2cpp_field_get_offset = (size_t (*)(void *)) xdl_sym(handle, "il2cpp_field_get_offset",0);
-    il2cpp_field_static_get_value = (void (*)(void*, void *)) xdl_sym(handle, "il2cpp_field_static_get_value",0);
-    il2cpp_field_static_set_value = (void (*)(void*, void *)) xdl_sym(handle, "il2cpp_field_static_set_value",0);
-    il2cpp_array_new = (void *(*)(void*, size_t)) xdl_sym(handle, "il2cpp_array_new",0);
-    il2cpp_string_chars = (uint16_t *(*)(void*)) xdl_sym(handle, "il2cpp_string_chars",0);
-    il2cpp_string_new = (Il2CppString *(*)(const char *)) xdl_sym(handle, "il2cpp_string_new",0);
-    il2cpp_string_new_utf16 = (Il2CppString *(*)(const wchar_t *, int32_t)) xdl_sym(handle, "il2cpp_string_new",0);
-    il2cpp_type_get_name = (char *(*)(void *)) xdl_sym(handle, "il2cpp_type_get_name",0);
-    il2cpp_method_get_param = (void *(*)(void *, uint32_t)) xdl_sym(handle, "il2cpp_method_get_param",0);
-    il2cpp_class_get_methods = (void *(*)(void *, void **)) xdl_sym(handle, "il2cpp_class_get_methods",0);
-    il2cpp_method_get_name = (const char *(*)(void *)) xdl_sym(handle, "il2cpp_method_get_name",0);
-    il2cpp_object_new = (void *(*)(void *)) xdl_sym(handle, "il2cpp_object_new",0);
-    xdl_close(handle);
+    if (g_attached) return;
+    // Initialization owns the retry loop.  Keeping this function non-blocking
+    // lets the background thread retry when the game loads libil2cpp late.
+    void *handle = xdl_open(name, 0);
+    if (!handle) {
+        LogError("Unable to load %s (initialization will retry)", name);
+        return;
+    }
+    g_il2cppHandle = handle;
+
+#define HEXA_IL2CPP_SYMBOL(variable, type, symbol) \
+    variable = reinterpret_cast<type>(xdl_sym(handle, symbol, nullptr))
+    HEXA_IL2CPP_SYMBOL(il2cpp_assembly_get_image,
+                       const Il2CppImage *(*)(const Il2CppAssembly *), "il2cpp_assembly_get_image");
+    HEXA_IL2CPP_SYMBOL(il2cpp_domain_get, Il2CppDomain *(*)(), "il2cpp_domain_get");
+    HEXA_IL2CPP_SYMBOL(il2cpp_domain_get_assemblies,
+                       const Il2CppAssembly **(*)(const Il2CppDomain *, size_t *),
+                       "il2cpp_domain_get_assemblies");
+    HEXA_IL2CPP_SYMBOL(il2cpp_image_get_name, const char *(*)(const Il2CppImage *),
+                       "il2cpp_image_get_name");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_from_name,
+                       Il2CppClass *(*)(const Il2CppImage *, const char *, const char *),
+                       "il2cpp_class_from_name");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_from_type, Il2CppClass *(*)(const Il2CppType *),
+                       "il2cpp_class_from_type");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_get_parent, Il2CppClass *(*)(const Il2CppClass *),
+                       "il2cpp_class_get_parent");
+    HEXA_IL2CPP_SYMBOL(il2cpp_object_get_class, Il2CppClass *(*)(Il2CppObject *),
+                       "il2cpp_object_get_class");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_get_name, const char *(*)(const Il2CppClass *),
+                       "il2cpp_class_get_name");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_get_namespace, const char *(*)(const Il2CppClass *),
+                       "il2cpp_class_get_namespace");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_get_type, const Il2CppType *(*)(Il2CppClass *),
+                       "il2cpp_class_get_type");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_is_valuetype, bool (*)(const Il2CppClass *),
+                       "il2cpp_class_is_valuetype");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_get_static_field_data, void *(*)(const Il2CppClass *),
+                       "il2cpp_class_get_static_field_data");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_get_field_from_name,
+                       FieldInfo *(*)(Il2CppClass *, const char *), "il2cpp_class_get_field_from_name");
+    HEXA_IL2CPP_SYMBOL(il2cpp_class_get_methods,
+                       const MethodInfo *(*)(Il2CppClass *, void **), "il2cpp_class_get_methods");
+    HEXA_IL2CPP_SYMBOL(il2cpp_method_get_name, const char *(*)(const MethodInfo *),
+                       "il2cpp_method_get_name");
+    HEXA_IL2CPP_SYMBOL(il2cpp_method_get_param_count, uint32_t (*)(const MethodInfo *),
+                       "il2cpp_method_get_param_count");
+    HEXA_IL2CPP_SYMBOL(il2cpp_method_get_param,
+                       const ParameterInfo *(*)(const MethodInfo *, uint32_t),
+                       "il2cpp_method_get_param");
+    HEXA_IL2CPP_SYMBOL(il2cpp_method_get_return_type,
+                       const Il2CppType *(*)(const MethodInfo *),
+                       "il2cpp_method_get_return_type");
+    HEXA_IL2CPP_SYMBOL(il2cpp_method_make_generic,
+                       const MethodInfo *(*)(const MethodInfo *, const Il2CppType *const *, int32_t),
+                       "il2cpp_method_make_generic");
+    HEXA_IL2CPP_SYMBOL(il2cpp_object_get_virtual_method,
+                       const MethodInfo *(*)(Il2CppObject *, const MethodInfo *),
+                       "il2cpp_object_get_virtual_method");
+    HEXA_IL2CPP_SYMBOL(il2cpp_field_get_offset, size_t (*)(FieldInfo *), "il2cpp_field_get_offset");
+    HEXA_IL2CPP_SYMBOL(il2cpp_field_get_value, void (*)(Il2CppObject *, FieldInfo *, void *),
+                       "il2cpp_field_get_value");
+    HEXA_IL2CPP_SYMBOL(il2cpp_field_set_value, void (*)(Il2CppObject *, FieldInfo *, const void *),
+                       "il2cpp_field_set_value");
+    HEXA_IL2CPP_SYMBOL(il2cpp_field_static_get_value, void (*)(FieldInfo *, void *),
+                       "il2cpp_field_static_get_value");
+    HEXA_IL2CPP_SYMBOL(il2cpp_field_static_set_value, void (*)(FieldInfo *, const void *),
+                       "il2cpp_field_static_set_value");
+    HEXA_IL2CPP_SYMBOL(il2cpp_array_new, Il2CppArray *(*)(Il2CppClass *, uint32_t),
+                       "il2cpp_array_new");
+    HEXA_IL2CPP_SYMBOL(il2cpp_object_new, Il2CppObject *(*)(const Il2CppClass *),
+                       "il2cpp_object_new");
+    HEXA_IL2CPP_SYMBOL(il2cpp_object_unbox, void *(*)(Il2CppObject *), "il2cpp_object_unbox");
+    HEXA_IL2CPP_SYMBOL(il2cpp_runtime_invoke,
+                       Il2CppObject *(*)(const MethodInfo *, void *, void **, Il2CppException **),
+                       "il2cpp_runtime_invoke");
+    HEXA_IL2CPP_SYMBOL(il2cpp_string_new, Il2CppString *(*)(const char *), "il2cpp_string_new");
+    HEXA_IL2CPP_SYMBOL(il2cpp_string_new_utf16,
+                       Il2CppString *(*)(const Il2CppChar *, int32_t), "il2cpp_string_new_utf16");
+    HEXA_IL2CPP_SYMBOL(il2cpp_string_length, int32_t (*)(Il2CppString *), "il2cpp_string_length");
+    HEXA_IL2CPP_SYMBOL(il2cpp_string_chars, Il2CppChar *(*)(Il2CppString *), "il2cpp_string_chars");
+    HEXA_IL2CPP_SYMBOL(il2cpp_thread_current, Il2CppThread *(*)(), "il2cpp_thread_current");
+    HEXA_IL2CPP_SYMBOL(il2cpp_thread_attach, Il2CppThread *(*)(Il2CppDomain *),
+                       "il2cpp_thread_attach");
+    HEXA_IL2CPP_SYMBOL(il2cpp_format_exception, void (*)(const Il2CppException *, char *, int),
+                       "il2cpp_format_exception");
+#undef HEXA_IL2CPP_SYMBOL
+
+    if (!il2cpp_domain_get || !il2cpp_domain_get_assemblies || !il2cpp_class_from_name ||
+        !il2cpp_class_get_methods || !il2cpp_method_get_name || !il2cpp_runtime_invoke) {
+        LogError("Required IL2CPP exports are missing from %s", name);
+        return;
+    }
+    g_attached = true;
+    LogInfo("IL2CPP helpers attached");
 }

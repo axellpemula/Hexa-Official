@@ -19,6 +19,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.text.Html;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -122,6 +123,48 @@ public class Menu {
 
     //region Variable
     public static final String TAG = "Mod_Menu"; //Tag for logcat
+    private static volatile Menu activeMenu;
+
+    // Called by native code on either the UI thread or an attached game thread.
+    public static void Notify(final Context context, final String text) {
+        if (context == null) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(context, text == null ? "Hexa SYBO" : text,
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    public static boolean SetOpacity(float opacity) {
+        final Menu menu = activeMenu;
+        if (menu == null || menu.mRootContainer == null) return false;
+        final float alpha = Math.max(0f, Math.min(1f, opacity));
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                if (activeMenu == menu && menu.mRootContainer != null) {
+                    menu.mRootContainer.setAlpha(alpha);
+                }
+            }
+        });
+        return true;
+    }
+
+    // Restarts only the floating menu service; it does not claim to restart the
+    // game process.  Android can reject a background service start, which is
+    // returned to native code as a visible fallback.
+    public static boolean Restart(Context context) {
+        if (context == null) return false;
+        try {
+            Intent intent = new Intent(context, Launcher.class);
+            context.stopService(intent);
+            return context.startService(intent) != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
 
     int TEXT_COLOR = Color.parseColor("#FF42A5F5");
     int TEXT_COLOR_2 = Color.parseColor("#FFFFFFFF");
@@ -434,6 +477,7 @@ public class Menu {
         relativeLayout.addView(closeBtn);
         mExpanded.addView(relativeLayout);
 
+        activeMenu = this;
         Init(context, title, subTitle);
 
        // createWatermark(context);
@@ -585,37 +629,38 @@ public class Menu {
                 featNum = i - subFeat;
             }
             String[] strSplit = feature.split("_");
+            final String label = feature.substring(strSplit[0].length() + 1);
             switch (strSplit[0]) {
                 case "Toggle":
-                    linearLayout.addView(Switch(featNum, strSplit[1], switchedOn));
+                    linearLayout.addView(Switch(featNum, label, switchedOn));
                     break;
                 case "SeekBar":
-                    linearLayout.addView(SeekBar(featNum, strSplit[1], Integer.parseInt(strSplit[2]), Integer.parseInt(strSplit[3])));
+                    final int min = strSplit.length >= 4 ? Integer.parseInt(strSplit[2]) : 0;
+                    final int max = strSplit.length >= 4 ? Integer.parseInt(strSplit[3])
+                            : (strSplit.length == 3 ? Integer.parseInt(strSplit[2]) : 100);
+                    linearLayout.addView(SeekBar(featNum, strSplit[1], min, max));
                     break;
                 case "Button":
-                    Button(linearLayout, featNum, strSplit[1]);
+                    Button(linearLayout, featNum, label);
                     break;
                 case "ButtonOnOff":
-                    ButtonOnOff(linearLayout, featNum, strSplit[1], switchedOn);
+                    ButtonOnOff(linearLayout, featNum, label, switchedOn);
                     break;
                 case "Spinner":
                     TextView(linearLayout, strSplit[1]);
-                    Spinner(linearLayout, featNum, strSplit[1], strSplit[2]);
+                    Spinner(linearLayout, featNum, strSplit[1], label);
                     break;
                 case "InputText":
-                    InputText(linearLayout, featNum, strSplit[1]);
+                    InputText(linearLayout, featNum, label);
                     break;
                 case "InputValue":
-                    if (strSplit.length == 3)
-                        InputNum(linearLayout, featNum, strSplit[2], Integer.parseInt(strSplit[1]));
-                    if (strSplit.length == 2)
-                        InputNum(linearLayout, featNum, strSplit[1], 0);
+                    InputNum(linearLayout, featNum, label, 0);
                     break;
                 case "CheckBox":
-                    CheckBox(linearLayout, featNum, strSplit[1], switchedOn);
+                    CheckBox(linearLayout, featNum, label, switchedOn);
                     break;
                 case "RadioButton":
-                    RadioButton(linearLayout, featNum, strSplit[1], strSplit[2]);
+                    RadioButton(linearLayout, featNum, strSplit[1], label);
                     break;
                 case "Collapse":
                     Collapse(linearLayout, strSplit[1], switchedOn);
@@ -630,8 +675,11 @@ public class Menu {
                     Category(linearLayout, strSplit[1]);
                     break;
                 case "RichTextView":
+                case "TextView":
                     subFeat++;
-                    TextView(linearLayout, strSplit[1]);
+                    // Keep the complete label; feature names may contain spaces
+                    // after the control prefix (unlike numeric control IDs).
+                    TextView(linearLayout, label);
                     break;
                 case "RichWebView":
                     subFeat++;
@@ -785,6 +833,25 @@ public class Menu {
 
 		button.setOnClickListener(new View.OnClickListener() {
 				public void onClick(final View v) {
+
+					if (featNum == 51) {
+						AlertDialog.Builder confirmation = new AlertDialog.Builder(getContext);
+						confirmation.setTitle("Reset SYBO save?");
+						confirmation.setMessage("This deletes the current profile data. This cannot be undone.");
+						confirmation.setNegativeButton("Cancel", null);
+						confirmation.setPositiveButton("Reset", new DialogInterface.OnClickListener() {
+							@Override
+							public void onClick(DialogInterface dialog, int which) {
+								Preferences.changeFeatureInt(featName, featNum, 0);
+							}
+						});
+						AlertDialog dialog = confirmation.create();
+						if (overlayRequired && dialog.getWindow() != null) {
+							dialog.getWindow().setType(Build.VERSION.SDK_INT >= 26 ? 2038 : 2002);
+						}
+						dialog.show();
+						return;
+					}
 
 					// ⭐⭐⭐ EFEK CAHAYA PUTIH YANG PASTI MUNCUL ⭐⭐⭐
 					// simpan warna asli
@@ -1521,6 +1588,7 @@ public class Menu {
     }
 
     public void onDestroy() {
+        if (activeMenu == this) activeMenu = null;
         if (rootFrame != null) {
             mWindowManager.removeView(rootFrame);
         }

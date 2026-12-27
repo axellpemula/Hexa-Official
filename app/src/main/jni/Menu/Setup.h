@@ -199,8 +199,8 @@ void MyToast(JNIEnv *env, jobject context, const char *text, int length) {
     // Gradient 2 warna
     jintArray colorsArray = env->NewIntArray(2);
     jint colors[2] = {
-        0xFF1D1D1D,
-        0xFF000000
+        static_cast<jint>(0xFF1D1D1D),
+        static_cast<jint>(0xFF000000)
     };
     env->SetIntArrayRegion(colorsArray, 0, 2, colors);
     env->CallVoidMethod(gradientDrawable, setColorsMethod, colorsArray);
