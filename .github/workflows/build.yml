@@ -1,0 +1,46 @@
+name: Build modded Subway Surfers
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect-base:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: '11'
+
+      - name: Download base APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p base
+          gh release download base-apk --repo "${{ github.repository }}" --pattern '*.apk' --dir base
+          cp base/*.apk base.apk
+          ls -lh base.apk
+
+      - name: Decode and inspect base APK
+        run: |
+          set -e
+          curl -fsSL https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar -o /tmp/apktool.jar
+          java -jar /tmp/apktool.jar d -f base.apk -o base-decoded
+          {
+            echo '=== APK entries ==='
+            unzip -l base.apk | grep -E 'classes.*\.dex|lib/|assets/|AndroidManifest.xml' | head -250
+            echo '=== Decoded directories ==='
+            find base-decoded -maxdepth 2 -type d | sort | head -150
+            echo '=== Manifest ==='
+            cat base-decoded/AndroidManifest.xml
+          } | tee base-inspection.txt
+
+      - name: Upload inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: base-apk-inspection
+          path: base-inspection.txt
+          if-no-files-found: error
