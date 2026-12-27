@@ -15,7 +15,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '11'
@@ -35,12 +35,32 @@ jobs:
           curl -fsSL https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar -o /tmp/apktool.jar
           java -jar /tmp/apktool.jar d -f base.apk -o base-decoded
           {
-            echo '=== APK entries ==='
-            unzip -l base.apk | grep -E 'classes.*\.dex|lib/|assets/|AndroidManifest.xml' | head -250
-            echo '=== Decoded directories ==='
-            find base-decoded -maxdepth 2 -type d | sort | head -150
-            echo '=== Manifest ==='
-            cat base-decoded/AndroidManifest.xml
+            echo '=== Relevant APK entries ==='
+            unzip -Z1 base.apk | grep -E '^(classes[0-9]*\.dex|lib/|META-INF/|AndroidManifest.xml|assets/UnityServicesProjectConfiguration.json)' || true
+            echo '=== Decoded roots ==='
+            find base-decoded -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+            echo '=== Relevant smali paths ==='
+            find base-decoded -type f \( -name '*ChiliMultidexSupportActivity*' -o -name '*SubwayApplication*' -o -name '*UnityPlayerActivity*' -o -name '*MultiDex*' \) | head -100
+            echo '=== Manifest summary ==='
+            python3 - <<'PY'
+            import xml.etree.ElementTree as ET
+            android = '{http://schemas.android.com/apk/res/android}'
+            root = ET.parse('base-decoded/AndroidManifest.xml').getroot()
+            print('package:', root.attrib.get('package'))
+            app = root.find('application')
+            print('application:', app.attrib if app is not None else None)
+            for activity in root.findall('./application/activity'):
+                name = activity.attrib.get(android + 'name', '')
+                filters = activity.findall('intent-filter')
+                actions = [a.attrib.get(android + 'name', '') for f in filters for a in f.findall('action')]
+                categories = [c.attrib.get(android + 'name', '') for f in filters for c in f.findall('category')]
+                if 'android.intent.action.MAIN' in actions or 'ChiliMultidex' in name or 'Unity' in name:
+                    print('activity:', name, 'actions:', actions, 'categories:', categories)
+            PY
+            echo '=== Launcher smali ==='
+            find base-decoded -type f -name 'ChiliMultidexSupportActivity.smali' -exec sed -n '1,260p' {} \;
+            echo '=== Application smali ==='
+            find base-decoded -type f -name 'SubwayApplication.smali' -exec sed -n '1,260p' {} \;
           } | tee base-inspection.txt
 
       - name: Upload inspection report
@@ -58,7 +78,6 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
-          import os
           import subprocess
           with open('base-inspection.txt', encoding='utf-8') as report:
               body = report.read()
