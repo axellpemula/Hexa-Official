@@ -74,11 +74,6 @@ void startService(JNIEnv *env, jobject ctx){
     env->CallObjectMethod(ctx, startActivityMethodId, intent);
 }
 
-void *exit_thread(void *) {
-    sleep(5);
-    exit(0);
-}
-
 //Needed jclass parameter because this is a static java method
 void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
     //If overlay permission option is greyed out, make sure to add android.permission.SYSTEM_ALERT_WINDOW in manifest
@@ -91,11 +86,14 @@ void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
         jmethodID canDraw =env->GetStaticMethodID(Settings, OBFUSCATE("canDrawOverlays"), OBFUSCATE("(Landroid/content/Context;)Z"));
         if (!env->CallStaticBooleanMethod(Settings, canDraw, ctx)){
             Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
-            Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
             startActivityPermisson(env, ctx);
-
-            pthread_t ptid;
-            pthread_create(&ptid, NULL, exit_thread, NULL);
+            // Opening the system settings screen must never kill the game
+            // process.  The user can return to the game and start the menu
+            // again after granting permission.
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                Toast(env,ctx,OBFUSCATE("Could not open overlay permission settings."),1);
+            }
             return;
         }
     }

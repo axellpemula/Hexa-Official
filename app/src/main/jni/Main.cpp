@@ -44,12 +44,18 @@ void *SyboThread(void *) {
     return nullptr;
 }
 
-__attribute__((constructor))
-void lib_main() {
+void StartSyboThreadImpl() {
     pthread_t thread;
     if (pthread_create(&thread, nullptr, SyboThread, nullptr) == 0) {
         pthread_detach(thread);
     }
+}
+
+void StartSyboThread() {
+    // JNI_OnLoad is called once for this library.  Do not start IL2CPP work
+    // from a library constructor, where Unity and JNI may not be ready yet.
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, StartSyboThreadImpl);
 }
 
 int RegisterMenu(JNIEnv *env) {
@@ -101,5 +107,6 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         RegisterMain(env) != JNI_OK) {
         return JNI_ERR;
     }
+    StartSyboThread();
     return JNI_VERSION_1_6;
 }

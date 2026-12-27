@@ -203,6 +203,10 @@ public class Menu {
     FrameLayout rootFrame;
     ScrollView scrollView;
     boolean stopChecking, overlayRequired;
+    private boolean windowAdded;
+    private boolean destroyed;
+    private final Handler menuHandler = new Handler(Looper.getMainLooper());
+    private Runnable menuLoader;
     Context getContext;
 	
     
@@ -410,8 +414,7 @@ public class Menu {
         hideBtn.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View view) {
                 Toast.makeText(view.getContext(), "Menu killed", Toast.LENGTH_LONG).show();
-                rootFrame.removeView(mRootContainer);
-                mWindowManager.removeView(rootFrame);
+                removeWindow();
                 return false;
             }
         });
@@ -484,14 +487,20 @@ public class Menu {
     }
 
     public void ShowMenu() {
-        rootFrame.addView(mRootContainer);
+        if (destroyed) return;
+        if (mRootContainer.getParent() == null) {
+            rootFrame.addView(mRootContainer);
+        }
 
-        final Handler handler = new Handler();
-        handler.postDelayed(new Runnable() {
+        if (menuLoader != null) {
+            menuHandler.removeCallbacks(menuLoader);
+        }
+        menuLoader = new Runnable() {
             boolean viewLoaded = false;
 
             @Override
             public void run() {
+                if (destroyed) return;
                 //If the save preferences is enabled, it will check if game lib is loaded before starting menu
                 //Comment the if-else code out except startService if you want to run the app and test preferences
                 if (Preferences.loadPref && !IsGameLibLoaded() && !stopChecking) {
@@ -500,13 +509,15 @@ public class Menu {
                         Button(mods, -100, "Force load menu");
                         viewLoaded = true;
                     }
-                    handler.postDelayed(this, 600);
+                    menuHandler.postDelayed(this, 600);
                 } else {
                     mods.removeAllViews();
+                    mCollapse = null;
                     featureList(GetFeatureList(), mods);
                 }
             }
-        }, 500);
+        };
+        menuHandler.postDelayed(menuLoader, 500);
     }
 
     @SuppressLint("WrongConstant")
@@ -521,6 +532,7 @@ public class Menu {
 
         mWindowManager = (WindowManager) getContext.getSystemService(getContext.WINDOW_SERVICE);
         mWindowManager.addView(rootFrame, vmParams);
+        windowAdded = true;
 
         overlayRequired = true;
     }
@@ -545,6 +557,7 @@ public class Menu {
 
         mWindowManager = ((Activity) getContext).getWindowManager();
         mWindowManager.addView(rootFrame, vmParams);
+        windowAdded = true;
     }
 
     private View.OnTouchListener onTouchListener() {
@@ -613,8 +626,14 @@ public class Menu {
 
             linearLayout = llBak;
             if (feature.contains("CollapseAdd_")) {
-                //if (collapse != null)
-                linearLayout = mCollapse;
+                // CollapseAdd controls belong to the most recently declared
+                // Collapse section.  Keep old/hand-written feature lists safe
+                // even when they do not declare one.
+                if (mCollapse != null) {
+                    linearLayout = mCollapse;
+                } else {
+                    linearLayout = llBak;
+                }
                 feature = feature.replaceFirst("CollapseAdd_", "");
             }
             String[] str = feature.split("_");
@@ -647,8 +666,12 @@ public class Menu {
                     ButtonOnOff(linearLayout, featNum, label, switchedOn);
                     break;
                 case "Spinner":
+                    if (strSplit.length < 2) break;
                     TextView(linearLayout, strSplit[1]);
-                    Spinner(linearLayout, featNum, strSplit[1], label);
+                    // Spinner values are the third token; label also contains
+                    // the control name and must not be passed as the list.
+                    String spinnerValues = strSplit.length > 2 ? strSplit[2] : "";
+                    Spinner(linearLayout, featNum, strSplit[1], spinnerValues);
                     break;
                 case "InputText":
                     InputText(linearLayout, featNum, label);
@@ -660,7 +683,9 @@ public class Menu {
                     CheckBox(linearLayout, featNum, label, switchedOn);
                     break;
                 case "RadioButton":
-                    RadioButton(linearLayout, featNum, strSplit[1], label);
+                    if (strSplit.length < 2) break;
+                    String radioValues = strSplit.length > 2 ? strSplit[2] : "";
+                    RadioButton(linearLayout, featNum, strSplit[1], radioValues);
                     break;
                 case "Collapse":
                     Collapse(linearLayout, strSplit[1], switchedOn);
@@ -980,7 +1005,9 @@ public class Menu {
 
     private void Spinner(final LinearLayout parentLayout, final int featNum, final String featName, final String list) {
     final Context context = parentLayout.getContext();
-    final List<String> itemsList = new LinkedList<>(Arrays.asList(list.split(",")));
+    final List<String> itemsList = list == null || list.isEmpty()
+            ? new LinkedList<String>()
+            : new LinkedList<>(Arrays.asList(list.split(",")));
 
     LinearLayout mainLayout = new LinearLayout(context);
     mainLayout.setOrientation(LinearLayout.HORIZONTAL);
@@ -1046,6 +1073,8 @@ public class Menu {
 
     final Runnable updateCenterText = new Runnable() {
         public void run() {
+            if (itemsList.isEmpty()) return;
+            currentIndex[0] = Math.max(0, Math.min(currentIndex[0], itemsList.size() - 1));
             centerButton.setText(itemsList.get(currentIndex[0]));
             Preferences.changeFeatureInt(featName, featNum, currentIndex[0]);
         }
@@ -1382,7 +1411,9 @@ public class Menu {
 
     private void RadioButton(LinearLayout linLayout, final int featNum, String featName, final String list) {
         //Credit: LoraZalora
-        final List<String> lists = new LinkedList<>(Arrays.asList(list.split(",")));
+        final List<String> lists = list == null || list.isEmpty()
+                ? new LinkedList<String>()
+                : new LinkedList<>(Arrays.asList(list.split(",")));
 
         final TextView textView = new TextView(getContext);
         textView.setText(featName + ":");
@@ -1412,9 +1443,10 @@ public class Menu {
         }
 
         int index = Preferences.loadPrefInt(featName, featNum);
-        if (index > 0) { //Preventing it to get an index less than 1. below 1 = null = crash
+        if (index > 0 && index <= lists.size()) {
             textView.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + lists.get(index - 1)));
-            ((RadioButton) radioGroup.getChildAt(index)).setChecked(true);
+            RadioButton selected = (RadioButton) radioGroup.getChildAt(index);
+            if (selected != null) selected.setChecked(true);
         }
         linLayout.addView(radioGroup);
     }
@@ -1587,10 +1619,24 @@ public class Menu {
         }
     }
 
-    public void onDestroy() {
-        if (activeMenu == this) activeMenu = null;
-        if (rootFrame != null) {
-            mWindowManager.removeView(rootFrame);
+    private void removeWindow() {
+        if (!windowAdded || mWindowManager == null || rootFrame == null) return;
+        try {
+            mWindowManager.removeViewImmediate(rootFrame);
+        } catch (IllegalArgumentException ignored) {
+            // The window may already have been removed by Android.
+        } finally {
+            windowAdded = false;
         }
+    }
+
+    public void onDestroy() {
+        destroyed = true;
+        if (menuLoader != null) {
+            menuHandler.removeCallbacks(menuLoader);
+            menuLoader = null;
+        }
+        if (activeMenu == this) activeMenu = null;
+        removeWindow();
     }
 }
