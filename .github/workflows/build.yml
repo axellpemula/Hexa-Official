@@ -90,7 +90,7 @@ jobs:
           set -e
           set -o pipefail
           {
-            zip -q -d unsigned.apk 'META-INF/*.RSA' 'META-INF/*.SF' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' || true
+            zip -q -d unsigned.apk 'META-INF/*.RSA' 'META-INF/*.SF' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' >/dev/null 2>&1 || true
             keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/hexa-debug.keystore" -storepass android -keypass android -alias hexa -dname 'CN=Hexa Debug' -keyalg RSA -keysize 2048 -validity 10000
             APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
             test -n "$APKSIGNER"
@@ -105,10 +105,17 @@ jobs:
             APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
             "$APKSIGNER" verify --verbose Hexa-Subway-3.73.1-modded.apk
             unzip -t Hexa-Subway-3.73.1-modded.apk >/dev/null
-            for entry in classes9.dex lib/arm64-v8a/libHexaMods.so; do
-              unzip -Z1 Hexa-Subway-3.73.1-modded.apk | grep -Fx "$entry"
+            unzip -Z1 Hexa-Subway-3.73.1-modded.apk | sort > final.entries
+            for entry in classes.dex classes2.dex classes3.dex classes4.dex classes5.dex classes6.dex classes7.dex classes8.dex classes9.dex assets/audience_network.dex lib/arm64-v8a/libil2cpp.so lib/arm64-v8a/libmain.so lib/arm64-v8a/libunity.so lib/arm64-v8a/libHexaMods.so; do
+              grep -Fx "$entry" final.entries
             done
             unzip -Z1 Hexa-Subway-3.73.1-modded.apk | grep '^assets/fonts/' | head -5
+            AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+            BADGING="$("$AAPT" dump badging Hexa-Subway-3.73.1-modded.apk)"
+            printf '%s\n' "$BADGING" | head -12
+            printf '%s\n' "$BADGING" | grep -F "package: name='com.kiloo.subwaysurf'"
+            printf '%s\n' "$BADGING" | grep -F "launchable-activity: name='com.sybogames.chili.multidex.ChiliMultidexSupportActivity'"
+            ls -lh base.apk Hexa-Subway-3.73.1-modded.apk
             sha256sum Hexa-Subway-3.73.1-modded.apk
           } 2>&1 | tee -a build.log
 
@@ -119,6 +126,14 @@ jobs:
           name: hexa-subway-modded
           path: Hexa-Subway-3.73.1-modded.apk
           if-no-files-found: error
+
+      - name: Publish final APK to base-apk release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload base-apk Hexa-Subway-3.73.1-modded.apk --repo "${{ github.repository }}" --clobber
+          gh api "repos/${{ github.repository }}/releases/tags/base-apk" --jq '.assets[] | select(.name == "Hexa-Subway-3.73.1-modded.apk") | {name, size}'
 
       - name: Upload mod build log
         if: always()
@@ -135,27 +150,3 @@ jobs:
           name: hexa-mod-standalone
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
-      # Temporary external storage for reading build output through the API.
-      - name: Save temporary build report
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-          repo = os.environ['GITHUB_REPOSITORY']
-          path = 'build.log'
-          body = open(path, encoding='utf-8', errors='replace').read() if os.path.exists(path) else 'No build log was produced.'
-          releases = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases?per_page=100'], text=True))
-          existing = next((r for r in releases if r.get('name') == 'Temporary mod build report' and r.get('draft')), None)
-          payload = {'body': body}
-          if existing:
-              command = ['gh', 'api', '--method', 'PATCH', f"repos/{repo}/releases/{existing['id']}", '--input', '-']
-          else:
-              payload.update({'tag_name': 'actions-build-report', 'name': 'Temporary mod build report', 'draft': True, 'target_commitish': 'main'})
-              command = ['gh', 'api', f'repos/{repo}/releases', '--input', '-']
-          subprocess.run(command, input=json.dumps(payload), text=True, check=True)
-          PY
