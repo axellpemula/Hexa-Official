@@ -114,8 +114,16 @@ def patch_launcher(base):
         raise RuntimeError(f"Expected one launcher smali file, found {len(candidates)}")
     path = candidates[0]
     text = path.read_text(encoding="utf-8")
-    call = "Lcom/android/support/Main;->StartWithoutPermission(Landroid/content/Context;)V"
+    # Use the permission-checking entry point for the original game launcher.
+    # StartWithoutPermission directly adds an Activity window during onCreate,
+    # which is both too early and bypasses the overlay permission flow.
+    call = "Lcom/android/support/Main;->Start(Landroid/content/Context;)V"
+    legacy_call = "Lcom/android/support/Main;->StartWithoutPermission(Landroid/content/Context;)V"
     if call in text:
+        return path
+    if legacy_call in text:
+        text = text.replace(legacy_call, call)
+        path.write_text(text, encoding="utf-8")
         return path
 
     method = re.search(

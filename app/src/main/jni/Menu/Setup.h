@@ -84,7 +84,13 @@ void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
     if (sdkVer >= 23){ //Android 6.0
         jclass Settings = env->FindClass(OBFUSCATE("android/provider/Settings"));
         jmethodID canDraw =env->GetStaticMethodID(Settings, OBFUSCATE("canDrawOverlays"), OBFUSCATE("(Landroid/content/Context;)Z"));
-        if (!env->CallStaticBooleanMethod(Settings, canDraw, ctx)){
+        jboolean canDrawOverlays = env->CallStaticBooleanMethod(Settings, canDraw, ctx);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            Toast(env,ctx,OBFUSCATE("Could not check overlay permission."),1);
+            return;
+        }
+        if (!canDrawOverlays){
             Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
             startActivityPermisson(env, ctx);
             // Opening the system settings screen must never kill the game
@@ -103,6 +109,12 @@ void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
 
     //StartMod Normal
     startService(env, ctx);
+    if (env->ExceptionCheck()) {
+        // A background-service restriction or a revoked permission must not
+        // become an uncaught Java exception in the game process.
+        env->ExceptionClear();
+        Toast(env,ctx,OBFUSCATE("Could not start the mod menu. Check overlay permission."),1);
+    }
 }
 
 // My Toast
